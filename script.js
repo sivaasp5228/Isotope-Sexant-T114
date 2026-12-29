@@ -244,6 +244,8 @@
     shoals: [],
     beacons: [],
     statusNote: "",
+    score: 0,
+    shakeTime: 0,
     sextant: {
       angleDeg: 0,
       targetDeg: 0,
@@ -290,6 +292,8 @@
     state.batteryPrimary = CONFIG.GAMEPLAY.BATTERY_CAPACITY;
     state.batteryAux = CONFIG.GAMEPLAY.AUX_BATTERY_CAPACITY;
     state.beaconsCollected = 0;
+    state.score = 0;
+    state.shakeTime = 0;
     state.hitInvulnTimer = 0;
     state.isDashing = false;
     state.dash.activeTimer = 0;
@@ -409,6 +413,50 @@
       input.mouse.y = viewport.centerY;
     }
   }
+
+  // =========================================================================
+  // PROCEDURAL WEB AUDIO ENGINE (No external audio files)
+  // =========================================================================
+  const SoundFX = {
+    ctx: null,
+    ensureContext() {
+      if (state.audio.muted) return null;
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    },
+    tone(freq, endFreq, duration, type = "sine", gainPeak = 0.08) {
+      const ac = this.ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      gain.gain.setValueAtTime(gainPeak * state.audio.masterVolume, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + duration);
+    },
+    ping() { this.tone(620, 240, 0.22, "sine", 0.09); },
+    dash() { this.tone(180, 520, 0.16, "sawtooth", 0.05); },
+    beacon() { this.tone(440, 880, 0.24, "triangle", 0.1); },
+    hit() { this.tone(140, 48, 0.26, "square", 0.08); },
+    victory() {
+      this.tone(440, 660, 0.22, "triangle", 0.09);
+      setTimeout(() => this.tone(660, 880, 0.3, "triangle", 0.09), 140);
+    },
+    defeat() { this.tone(220, 65, 0.55, "sawtooth", 0.09); },
+  };
 
   function spawnPing(x, y, isSecondary = false) {
     if (state.pings.length >= CONFIG.SEXTANT.MAX_PINGS) {
@@ -745,6 +793,8 @@
       state.dash.activeTimer = CONFIG.GAMEPLAY.DASH.DURATION_SEC;
       state.dash.cooldownTimer = CONFIG.GAMEPLAY.DASH.COOLDOWN_SEC;
       state.batteryAux = Math.max(0, state.batteryAux - CONFIG.GAMEPLAY.DASH.ENERGY_COST);
+      state.shakeTime = 0.12;
+      SoundFX.dash();
       spawnPing(viewport.centerX + state.calibrationOffset.x, viewport.centerY + state.calibrationOffset.y, true);
     }
 
@@ -874,6 +924,8 @@
         );
         state.battery = state.batteryPrimary;
         state.hitInvulnTimer = CONFIG.GAMEPLAY.HIT_INVULN_SEC;
+        state.shakeTime = 0.22;
+        SoundFX.hit();
         spawnPing(playerX, playerY, true);
       }
     }
@@ -923,8 +975,16 @@
       if (dist < CONFIG.GAMEPLAY.PLAYER_RADIUS + beacon.radius) {
         beacon.collected = true;
         state.beaconsCollected += 1;
+        SoundFX.beacon();
         spawnPing(beacon.x, beacon.y, false);
         if (state.beaconsCollected >= level.beaconsRequired) {
+          state.score = Math.round(
+            state.beaconsCollected * 250 +
+              state.batteryPrimary * 5 +
+              state.batteryAux * 3 +
+              Math.max(0, 600 - state.sectorTime * 8)
+          );
+          SoundFX.victory();
           setGameState(GAME_STATES.LEVEL_COMPLETED);
           return;
         }
@@ -933,6 +993,7 @@
 
     // Check game over
     if (state.battery <= 0) {
+      SoundFX.defeat();
       setGameState(GAME_STATES.GAME_OVER);
     }
   }
@@ -1671,7 +1732,7 @@
       ctx.font = '12px "Consolas", "Courier New", monospace';
       ctx.fillStyle = CONFIG.PALETTE.textPrimary;
       ctx.fillText(
-        `${level.code} // ${state.beaconsCollected}/${level.beaconsRequired} BEACONS  |  ${state.sectorTime.toFixed(1)}s`,
+        `${level.code} // ${state.beaconsCollected}/${level.beaconsRequired} BEACONS  |  ${state.sectorTime.toFixed(1)}s  |  SCORE ${state.score}`,
         centerX,
         py + 82
       );
@@ -1813,6 +1874,20 @@
           ? CONFIG.PALETTE.textMuted
           : CONFIG.PALETTE.isotope;
       ctx.fillText(dashStatus, bx, by + 84);
+
+      // Contextual tutorial prompt for Sector 1
+      if (level.id === 1 && state.mode === GAME_STATES.PLAYING) {
+        const hint =
+          state.sectorTime < 7
+            ? "TUTORIAL: MOVE WITH WASD/ARROWS  |  ROTATE SEXTANT WITH Q/E"
+            : state.sectorTime < 14
+              ? "TUTORIAL: ALIGN M1 (45°) / M2 (210°) TO UNLOCK SAFE LANES"
+              : "TUTORIAL: PRESS SHIFT TO DASH (AUX CELL) & COLLECT BEACONS";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "rgba(78, 225, 184, 0.85)";
+        ctx.fillText(hint, width / 2, pad + 18);
+        ctx.textAlign = "left";
+      }
     }
 
     // Bottom-left control hints
@@ -2511,6 +2586,11 @@
   }
 
   function render() {
+    ctx.save();
+    if (state.shakeTime > 0) {
+      const mag = state.shakeTime * 18;
+      ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
+    }
     drawBackground();
     drawStarsAndDust();
     drawCyclotronFacility();
@@ -2524,6 +2604,7 @@
     drawReticle();
     drawAtmosphereOverlays();
     drawHUD();
+    ctx.restore();
   }
 
   // =========================================================================
@@ -2539,7 +2620,12 @@
     const dt = Math.min(Math.max(rawDt, 0), CONFIG.LOOP.MAX_DELTA_SEC);
 
     update(dt);
-    updateGameObjects(dt);
+    if (state.shakeTime > 0) {
+      state.shakeTime = Math.max(0, state.shakeTime - dt);
+    }
+    if (state.mode === GAME_STATES.PLAYING) {
+      updateGameObjects(dt);
+    }
     render();
 
     state.rafId = window.requestAnimationFrame(loop);
