@@ -66,7 +66,12 @@
       SEXTANT_ROTATION_SPEED: 0.45,
       BATTERY_CAPACITY: 100,
       AUX_BATTERY_CAPACITY: 100,
-      DASH_SPEED: 520,
+      DASH_SPEED: 560,
+      DASH: {
+        DURATION_SEC: 0.24,
+        COOLDOWN_SEC: 0.85,
+        ENERGY_COST: 16,
+      },
       BATTERY_CONSUMPTION: {
         IDLE_DRAIN: 1.2,
         MOVE_DRAIN: 2.6,
@@ -224,6 +229,12 @@
     beaconsCollected: 0,
     hitInvulnTimer: 0,
     isDashing: false,
+    dash: {
+      activeTimer: 0,
+      cooldownTimer: 0,
+      dirX: 1,
+      dirY: 0,
+    },
     stars: [],
     dust: [],
     pings: [],
@@ -279,6 +290,8 @@
     state.beaconsCollected = 0;
     state.hitInvulnTimer = 0;
     state.isDashing = false;
+    state.dash.activeTimer = 0;
+    state.dash.cooldownTimer = 0;
     state.calibrationOffset.x = 0;
     state.calibrationOffset.y = 0;
     state.calibrationOffset.vx = 0;
@@ -701,12 +714,6 @@
     if (input.keys.has("KeyD") || input.keys.has("ArrowRight")) ax += 1;
 
     const moving = ax !== 0 || ay !== 0;
-    const wantsDash = input.keys.has("ShiftLeft") || input.keys.has("ShiftRight");
-    state.isDashing = moving && wantsDash && state.batteryAux > 0;
-
-    const speed = state.isDashing
-      ? CONFIG.GAMEPLAY.DASH_SPEED
-      : CONFIG.GAMEPLAY.PLAYER_MOVE_SPEED;
 
     // Keyboard-based sextant rotation (Q / E)
     if (input.keys.has("KeyQ")) {
@@ -716,14 +723,44 @@
       state.sextantAngle += CONFIG.GAMEPLAY.SEXTANT_ROTATION_SPEED * 3.2 * dt;
     }
 
-    if (moving) {
+    // Burst dash timers & activation
+    if (state.dash.cooldownTimer > 0) {
+      state.dash.cooldownTimer = Math.max(0, state.dash.cooldownTimer - dt);
+    }
+    const wantsDash = input.keys.has("ShiftLeft") || input.keys.has("ShiftRight");
+    if (
+      wantsDash &&
+      moving &&
+      state.dash.activeTimer <= 0 &&
+      state.dash.cooldownTimer <= 0 &&
+      state.batteryAux >= CONFIG.GAMEPLAY.DASH.ENERGY_COST
+    ) {
       const mag = Math.hypot(ax, ay);
-      state.calibrationOffset.vx = (ax / mag) * speed;
-      state.calibrationOffset.vy = (ay / mag) * speed;
+      state.dash.dirX = ax / mag;
+      state.dash.dirY = ay / mag;
+      state.dash.activeTimer = CONFIG.GAMEPLAY.DASH.DURATION_SEC;
+      state.dash.cooldownTimer = CONFIG.GAMEPLAY.DASH.COOLDOWN_SEC;
+      state.batteryAux = Math.max(0, state.batteryAux - CONFIG.GAMEPLAY.DASH.ENERGY_COST);
+      spawnPing(viewport.centerX + state.calibrationOffset.x, viewport.centerY + state.calibrationOffset.y, true);
+    }
+
+    if (state.dash.activeTimer > 0) {
+      state.dash.activeTimer = Math.max(0, state.dash.activeTimer - dt);
+      state.isDashing = true;
+      state.calibrationOffset.vx = state.dash.dirX * CONFIG.GAMEPLAY.DASH_SPEED;
+      state.calibrationOffset.vy = state.dash.dirY * CONFIG.GAMEPLAY.DASH_SPEED;
     } else {
-      const dragFactor = Math.pow(0.84, dt * 60);
-      state.calibrationOffset.vx *= dragFactor;
-      state.calibrationOffset.vy *= dragFactor;
+      state.isDashing = false;
+      const speed = CONFIG.GAMEPLAY.PLAYER_MOVE_SPEED;
+      if (moving) {
+        const mag = Math.hypot(ax, ay);
+        state.calibrationOffset.vx = (ax / mag) * speed;
+        state.calibrationOffset.vy = (ay / mag) * speed;
+      } else {
+        const dragFactor = Math.pow(0.84, dt * 60);
+        state.calibrationOffset.vx *= dragFactor;
+        state.calibrationOffset.vy *= dragFactor;
+      }
     }
 
     state.calibrationOffset.x += state.calibrationOffset.vx * dt;
@@ -1700,6 +1737,21 @@
         bx,
         by + 68
       );
+
+      // Dash status readout
+      const dashStatus = state.isDashing
+        ? "DASH: ACTIVE"
+        : state.dash.cooldownTimer > 0
+          ? `DASH: CD ${state.dash.cooldownTimer.toFixed(1)}s`
+          : state.batteryAux < CONFIG.GAMEPLAY.DASH.ENERGY_COST
+            ? "DASH: LOW AUX"
+            : "DASH: READY";
+      ctx.fillStyle = state.isDashing
+        ? CONFIG.PALETTE.amber
+        : state.dash.cooldownTimer > 0 || state.batteryAux < CONFIG.GAMEPLAY.DASH.ENERGY_COST
+          ? CONFIG.PALETTE.textMuted
+          : CONFIG.PALETTE.isotope;
+      ctx.fillText(dashStatus, bx, by + 84);
     }
 
     // Bottom-left control hints
