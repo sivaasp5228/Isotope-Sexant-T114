@@ -2143,32 +2143,82 @@
   class SafeSeaLane {
     constructor(index) {
       this.index = index;
+      this.label = `LANE-${String.fromCharCode(65 + index)}`;
       this.y = viewport.height * (0.3 + index * 0.4);
       this.height = 54;
       this.scrollOffset = 0;
       this.speed = 38 + index * 12;
-      this.safe = true;
+      this.mirrorAligned = false;
+      this.obstructed = false;
+      this.obstructionCount = 0;
+      this.safetyScore = 0;
+      this.safe = false;
     }
 
-    update(dt) {
+    update(dt, mirror) {
       this.y = viewport.height * (0.3 + this.index * 0.4);
       this.scrollOffset = (this.scrollOffset + this.speed * dt) % 48;
+      this.mirrorAligned = mirror ? mirror.status === "CORRECT" : true;
+
+      let hits = 0;
+      for (let i = 0; i < state.shoals.length; i++) {
+        const s = state.shoals[i];
+        if (Math.abs(s.y - this.y) <= this.height * 0.5 + s.radius) {
+          hits += 1;
+        }
+      }
+      this.obstructionCount = hits;
+      this.obstructed = hits > 0;
+      this.safetyScore = Math.max(
+        0,
+        (this.mirrorAligned ? 100 : 35) - hits * 28
+      );
+      this.safe = this.mirrorAligned && !this.obstructed;
     }
 
     render(ctx) {
       if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) return;
+      const isOpen = this.safe;
+      const isObstructed = this.mirrorAligned && this.obstructed;
+      const bgColor = isOpen
+        ? "rgba(78, 225, 184, 0.065)"
+        : isObstructed
+          ? "rgba(217, 119, 69, 0.05)"
+          : "rgba(224, 90, 90, 0.035)";
+      const lineColor = isOpen
+        ? "rgba(78, 225, 184, 0.34)"
+        : isObstructed
+          ? "rgba(217, 119, 69, 0.34)"
+          : "rgba(224, 90, 90, 0.18)";
+
       ctx.save();
-      ctx.fillStyle = this.safe ? "rgba(78, 225, 184, 0.055)" : "rgba(224, 90, 90, 0.035)";
+      ctx.fillStyle = bgColor;
       ctx.fillRect(0, this.y - this.height / 2, viewport.width, this.height);
 
-      ctx.strokeStyle = this.safe ? "rgba(78, 225, 184, 0.28)" : "rgba(224, 90, 90, 0.16)";
-      ctx.lineWidth = this.safe ? 1.4 : 1;
-      ctx.setLineDash([12, 36]);
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = isOpen ? 1.5 : 1;
+      ctx.setLineDash(isOpen ? [14, 24] : [8, 20]);
       ctx.lineDashOffset = -this.scrollOffset;
       ctx.beginPath();
       ctx.moveTo(0, this.y);
       ctx.lineTo(viewport.width, this.y);
       ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Route status preview label
+      ctx.font = '10px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = isOpen
+        ? CONFIG.PALETTE.isotope
+        : isObstructed
+          ? CONFIG.PALETTE.amber
+          : CONFIG.PALETTE.danger;
+      ctx.textAlign = "right";
+      const statusText = isOpen
+        ? `${this.label} // SAFE ${this.safetyScore}% [OPEN]`
+        : isObstructed
+          ? `${this.label} // OBSTRUCTED (${this.obstructionCount}) ${this.safetyScore}%`
+          : `${this.label} // LOCKED (ALIGN M${this.index + 1})`;
+      ctx.fillText(statusText, viewport.width - 24, this.y - this.height / 2 + 12);
       ctx.restore();
     }
   }
@@ -2288,8 +2338,7 @@
     }
     for (let i = 0; i < gameObjects.seaLanes.length; i++) {
       const mirror = gameObjects.mirrors[i];
-      gameObjects.seaLanes[i].safe = mirror ? mirror.status === "CORRECT" : true;
-      gameObjects.seaLanes[i].update(dt);
+      gameObjects.seaLanes[i].update(dt, mirror);
     }
     if (gameObjects.shoalWrappers.length !== state.shoals.length) {
       gameObjects.shoalWrappers = state.shoals.map((s) => new MovingShoal(s));
