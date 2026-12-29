@@ -2297,11 +2297,17 @@
           hits += 1;
         }
       }
-      this.obstructionCount = hits;
+      for (let i = 0; i < state.hazardTrails.length; i++) {
+        const hp = state.hazardTrails[i];
+        if (Math.abs(hp.y - this.y) <= this.height * 0.5 + hp.radius) {
+          hits += 0.5;
+        }
+      }
+      this.obstructionCount = Math.ceil(hits);
       this.obstructed = hits > 0;
       this.safetyScore = Math.max(
         0,
-        (this.mirrorAligned ? 100 : 35) - hits * 28
+        Math.round((this.mirrorAligned ? 100 : 35) - hits * 24)
       );
       this.safe = this.mirrorAligned && !this.obstructed;
     }
