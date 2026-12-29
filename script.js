@@ -228,6 +228,13 @@
     shoals: [],
     beacons: [],
     statusNote: "",
+    menuSubView: "ROOT",
+    menuFocusIndex: 0,
+    menuTransition: 1,
+    audio: {
+      muted: false,
+      masterVolume: 0.7,
+    },
   };
 
   // =========================================================================
@@ -426,8 +433,34 @@
     // State-specific keyboard transitions
     switch (state.mode) {
       case GAME_STATES.MAIN_MENU:
-        if (code === "Enter" || code === "Space") {
-          setGameState(GAME_STATES.LEVEL_SELECT);
+        if (state.menuSubView !== "ROOT") {
+          if (code === "Escape") {
+            state.menuSubView = "ROOT";
+            state.menuFocusIndex = 0;
+            state.menuTransition = 0;
+          } else if (code === "Enter" || code === "Space") {
+            const focused = input.buttons[state.menuFocusIndex];
+            if (focused) focused.onClick();
+          }
+          break;
+        }
+        if (code === "ArrowUp" || code === "KeyW") {
+          state.menuFocusIndex = (state.menuFocusIndex - 1 + 5) % 5;
+          input.hoveredButtonId = input.buttons[state.menuFocusIndex]
+            ? input.buttons[state.menuFocusIndex].id
+            : null;
+        } else if (code === "ArrowDown" || code === "KeyS") {
+          state.menuFocusIndex = (state.menuFocusIndex + 1) % 5;
+          input.hoveredButtonId = input.buttons[state.menuFocusIndex]
+            ? input.buttons[state.menuFocusIndex].id
+            : null;
+        } else if (code === "Enter" || code === "Space") {
+          const focused = input.buttons[state.menuFocusIndex];
+          if (focused) {
+            focused.onClick();
+          } else {
+            startLevel(0);
+          }
         }
         break;
 
@@ -583,6 +616,9 @@
   function updateAtmosphere(dt) {
     state.elapsed += dt;
     state.sextantAngle += CONFIG.GAMEPLAY.SEXTANT_ROTATION_SPEED * 0.1 * dt;
+    if (state.menuTransition < 1) {
+      state.menuTransition = Math.min(1, state.menuTransition + dt * 3.8);
+    }
 
     // FPS tracking
     state.fpsAccumulator += dt;
@@ -1143,20 +1179,229 @@
     const bx = centerX - btnW / 2;
 
     if (state.mode === GAME_STATES.MAIN_MENU) {
-      ctx.font = 'bold 22px "Consolas", "Courier New", monospace';
-      ctx.fillStyle = CONFIG.PALETTE.textPrimary;
-      ctx.fillText(CONFIG.TITLE, centerX, py + 58);
+      const bloodPrimary = "#d12c38";
+      const bloodGlow = "rgba(180, 18, 32, 0.32)";
+      const bloodDark = "rgba(42, 6, 10, 0.88)";
+      const easeT = 1 - Math.pow(1 - state.menuTransition, 3);
+      const slideY = (1 - easeT) * 18;
+      const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 2.1);
 
-      ctx.font = '12px "Consolas", "Courier New", monospace';
-      ctx.fillStyle = CONFIG.PALETTE.isotope;
-      ctx.fillText(CONFIG.SUBTITLE, centerX, py + 84);
+      // Re-paint dark blood-tinted backdrop behind the main menu
+      ctx.restore();
+      ctx.save();
+      const backdropGrad = ctx.createRadialGradient(
+        centerX,
+        centerY - 40,
+        24,
+        centerX,
+        centerY,
+        Math.max(width, height) * 0.72
+      );
+      backdropGrad.addColorStop(0, "rgba(74, 8, 14, 0.42)");
+      backdropGrad.addColorStop(0.55, "rgba(10, 4, 6, 0.68)");
+      backdropGrad.addColorStop(1, "rgba(2, 2, 4, 0.88)");
+      ctx.fillStyle = backdropGrad;
+      ctx.fillRect(0, 0, width, height);
 
-      registerAndDrawButton("menu-select", "LEVEL SELECTION", bx, py + 124, btnW, btnH, () =>
-        setGameState(GAME_STATES.LEVEL_SELECT)
-      );
-      registerAndDrawButton("menu-quick", "QUICK LAUNCH // SECTOR 1", bx, py + 178, btnW, btnH, () =>
-        startLevel(0)
-      );
+      const mPanelW = Math.min(540, width - 48);
+      const mPanelH = state.menuSubView === "ROOT" ? 416 : 330;
+      const mx = centerX - mPanelW / 2;
+      const my = centerY - mPanelH / 2 + slideY;
+
+      ctx.globalAlpha = easeT;
+
+      // Obsidian crimson panel
+      ctx.fillStyle = "rgba(8, 4, 6, 0.9)";
+      ctx.strokeStyle = "rgba(209, 44, 56, 0.48)";
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(mx, my, mPanelW, mPanelH);
+      ctx.strokeRect(mx, my, mPanelW, mPanelH);
+
+      // Corner blood accents
+      ctx.fillStyle = bloodPrimary;
+      ctx.fillRect(mx, my, 24, 3);
+      ctx.fillRect(mx + mPanelW - 24, my, 24, 3);
+      ctx.fillRect(mx, my + mPanelH - 3, 24, 3);
+      ctx.fillRect(mx + mPanelW - 24, my + mPanelH - 3, 24, 3);
+
+      // Subtle animated blood drip accents along top edge
+      const drips = [0.16, 0.34, 0.71, 0.86];
+      for (let i = 0; i < drips.length; i++) {
+        const dx = mx + mPanelW * drips[i];
+        const dh = 10 + (i % 2 === 0 ? 14 : 6) + Math.sin(state.elapsed * 0.9 + i * 2) * 3;
+        ctx.fillStyle = "rgba(165, 18, 28, 0.72)";
+        ctx.fillRect(dx, my, 2.5, dh);
+        ctx.beginPath();
+        ctx.arc(dx + 1.25, my + dh, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Emblem & Game Title
+      const titleY = my + 58;
+      ctx.textAlign = "center";
+      ctx.strokeStyle = `rgba(209, 44, 56, ${(0.35 + pulse * 0.35).toFixed(3)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(centerX, titleY - 26, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(centerX - 18, titleY - 26);
+      ctx.lineTo(centerX + 18, titleY - 26);
+      ctx.moveTo(centerX, titleY - 44);
+      ctx.lineTo(centerX, titleY - 8);
+      ctx.stroke();
+
+      // Faint chromatic shadow for horror atmosphere
+      ctx.font = 'bold 26px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = bloodGlow;
+      ctx.fillText(CONFIG.TITLE, centerX + Math.sin(state.elapsed * 19) * 1.2, titleY + 12);
+      ctx.fillStyle = "#f2e6e6";
+      ctx.fillText(CONFIG.TITLE, centerX, titleY + 12);
+
+      ctx.font = '11px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = bloodPrimary;
+      ctx.fillText("CONTAINMENT BREACH  //  CALIBRATE OR PERISH", centerX, titleY + 34);
+
+      const mBtnW = Math.min(310, mPanelW - 84);
+      const mBtnH = 40;
+      const mBtnX = centerX - mBtnW / 2;
+
+      const drawHorrorButton = (id, label, y, idx, onClick) => {
+        input.buttons.push({ id, x: mBtnX, y, w: mBtnW, h: mBtnH, onClick });
+        const isActive =
+          input.hoveredButtonId === id ||
+          (state.menuSubView === "ROOT" && state.menuFocusIndex === idx);
+
+        ctx.save();
+        ctx.fillStyle = isActive ? bloodDark : "rgba(18, 10, 12, 0.8)";
+        ctx.strokeStyle = isActive ? bloodPrimary : "rgba(160, 48, 56, 0.34)";
+        ctx.lineWidth = isActive ? 1.8 : 1;
+        ctx.fillRect(mBtnX, y, mBtnW, mBtnH);
+        ctx.strokeRect(mBtnX, y, mBtnW, mBtnH);
+
+        if (isActive) {
+          ctx.fillStyle = bloodPrimary;
+          ctx.fillRect(mBtnX, y, 5, mBtnH);
+        }
+
+        ctx.font = 'bold 13px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = isActive ? "#ff5c67" : "#dfd2d2";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(isActive ? `◆  ${label}  ◆` : label, centerX, y + mBtnH / 2 + 1);
+        ctx.restore();
+      };
+
+      if (state.menuSubView === "ROOT") {
+        const items = [
+          { id: "mm-play", label: "PLAY", action: () => startLevel(0) },
+          {
+            id: "mm-levels",
+            label: "LEVEL SELECTION",
+            action: () => setGameState(GAME_STATES.LEVEL_SELECT),
+          },
+          {
+            id: "mm-controls",
+            label: "CONTROLS GUIDE",
+            action: () => {
+              state.menuSubView = "CONTROLS";
+              state.menuFocusIndex = 0;
+              state.menuTransition = 0;
+            },
+          },
+          {
+            id: "mm-audio",
+            label: "AUDIO SETTINGS",
+            action: () => {
+              state.menuSubView = "AUDIO";
+              state.menuFocusIndex = 0;
+              state.menuTransition = 0;
+            },
+          },
+          {
+            id: "mm-exit",
+            label: "EXIT",
+            action: () => {
+              state.menuSubView = "EXIT";
+              state.menuFocusIndex = 0;
+              state.menuTransition = 0;
+            },
+          },
+        ];
+
+        items.forEach((item, idx) => {
+          drawHorrorButton(item.id, item.label, my + 122 + idx * 52, idx, item.action);
+        });
+      } else if (state.menuSubView === "CONTROLS") {
+        ctx.font = 'bold 14px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = "#f2e6e6";
+        ctx.fillText("CONTROLS GUIDE", centerX, my + 124);
+
+        const lines = [
+          "WASD / ARROWS  —  MOVE SEXTANT CORE",
+          "SHIFT          —  EMERGENCY DASH (HIGH DRAIN)",
+          "MOUSE / CLICK  —  AIM & EMIT ISOTOPE PING",
+          "SPACE          —  CENTER PING",
+          "ESC / P        —  PAUSE FACILITY",
+          "G              —  TOGGLE TELEMETRY GRID",
+        ];
+        ctx.font = '12px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = "#cbb8b8";
+        lines.forEach((line, i) => {
+          ctx.fillText(line, centerX, my + 156 + i * 21);
+        });
+
+        drawHorrorButton("mm-ctrl-back", "RETURN TO MENU", my + mPanelH - 58, 0, () => {
+          state.menuSubView = "ROOT";
+          state.menuFocusIndex = 2;
+          state.menuTransition = 0;
+        });
+      } else if (state.menuSubView === "AUDIO") {
+        ctx.font = 'bold 14px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = "#f2e6e6";
+        ctx.fillText("AUDIO SETTINGS", centerX, my + 124);
+
+        const volPct = Math.round(state.audio.masterVolume * 100);
+        const audioState = state.audio.muted ? "MUTED" : `${volPct}%`;
+        ctx.font = '12px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = state.audio.muted ? bloodPrimary : CONFIG.PALETTE.isotope;
+        ctx.fillText(`MASTER OUTPUT: ${audioState}`, centerX, my + 156);
+
+        drawHorrorButton(
+          "mm-audio-mute",
+          state.audio.muted ? "UNMUTE AUDIO" : "MUTE AUDIO",
+          my + 178,
+          0,
+          () => {
+            state.audio.muted = !state.audio.muted;
+          }
+        );
+        drawHorrorButton("mm-audio-cycle", "CYCLE VOLUME (25/50/75/100%)", my + 226, 1, () => {
+          const steps = [0.25, 0.5, 0.75, 1.0];
+          const curIdx = steps.findIndex((v) => Math.abs(v - state.audio.masterVolume) < 0.05);
+          state.audio.masterVolume = steps[(curIdx + 1) % steps.length];
+          state.audio.muted = false;
+        });
+        drawHorrorButton("mm-audio-back", "RETURN TO MENU", my + mPanelH - 54, 2, () => {
+          state.menuSubView = "ROOT";
+          state.menuFocusIndex = 3;
+          state.menuTransition = 0;
+        });
+      } else if (state.menuSubView === "EXIT") {
+        ctx.font = 'bold 16px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = bloodPrimary;
+        ctx.fillText("TERMINATE CALIBRATION?", centerX, my + 148);
+
+        ctx.font = '12px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = "#cbb8b8";
+        ctx.fillText("Close the browser tab to exit the facility.", centerX, my + 180);
+
+        drawHorrorButton("mm-exit-return", "RETURN TO MENU", my + 228, 0, () => {
+          state.menuSubView = "ROOT";
+          state.menuFocusIndex = 4;
+          state.menuTransition = 0;
+        });
+      }
     } else if (state.mode === GAME_STATES.LEVEL_SELECT) {
       ctx.font = 'bold 18px "Consolas", "Courier New", monospace';
       ctx.fillStyle = CONFIG.PALETTE.textPrimary;
