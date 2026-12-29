@@ -65,6 +65,7 @@
       PLAYER_MOVE_SPEED: 240,
       SEXTANT_ROTATION_SPEED: 0.45,
       BATTERY_CAPACITY: 100,
+      AUX_BATTERY_CAPACITY: 100,
       DASH_SPEED: 520,
       BATTERY_CONSUMPTION: {
         IDLE_DRAIN: 1.2,
@@ -218,6 +219,8 @@
     calibrationOffset: { x: 0, y: 0, vx: 0, vy: 0 },
     sextantAngle: 0,
     battery: CONFIG.GAMEPLAY.BATTERY_CAPACITY,
+    batteryPrimary: CONFIG.GAMEPLAY.BATTERY_CAPACITY,
+    batteryAux: CONFIG.GAMEPLAY.AUX_BATTERY_CAPACITY,
     beaconsCollected: 0,
     hitInvulnTimer: 0,
     isDashing: false,
@@ -271,6 +274,8 @@
 
     state.sectorTime = 0;
     state.battery = CONFIG.GAMEPLAY.BATTERY_CAPACITY;
+    state.batteryPrimary = CONFIG.GAMEPLAY.BATTERY_CAPACITY;
+    state.batteryAux = CONFIG.GAMEPLAY.AUX_BATTERY_CAPACITY;
     state.beaconsCollected = 0;
     state.hitInvulnTimer = 0;
     state.isDashing = false;
@@ -506,10 +511,10 @@
         } else if (code === "Space") {
           const rx = viewport.centerX + state.calibrationOffset.x;
           const ry = viewport.centerY + state.calibrationOffset.y;
-          if (state.battery >= CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.PING_COST) {
-            state.battery = Math.max(
+          if (state.batteryAux >= CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.PING_COST) {
+            state.batteryAux = Math.max(
               0,
-              state.battery - CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.PING_COST
+              state.batteryAux - CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.PING_COST
             );
             spawnPing(rx, ry, false);
           }
@@ -587,8 +592,8 @@
 
     if (state.mode === GAME_STATES.PLAYING) {
       const cost = CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.PING_COST;
-      if (state.battery >= cost) {
-        state.battery = Math.max(0, state.battery - cost);
+      if (state.batteryAux >= cost) {
+        state.batteryAux = Math.max(0, state.batteryAux - cost);
         spawnPing(input.mouse.x, input.mouse.y, event.button === 2);
       }
     }
@@ -697,7 +702,7 @@
 
     const moving = ax !== 0 || ay !== 0;
     const wantsDash = input.keys.has("ShiftLeft") || input.keys.has("ShiftRight");
-    state.isDashing = moving && wantsDash && state.battery > 0;
+    state.isDashing = moving && wantsDash && state.batteryAux > 0;
 
     const speed = state.isDashing
       ? CONFIG.GAMEPLAY.DASH_SPEED
@@ -744,15 +749,22 @@
       spawnTrailParticle(playerX, playerY, state.isDashing);
     }
 
-    // Battery drain
+    // Independent dual-battery consumption rules
     const drain = CONFIG.GAMEPLAY.BATTERY_CONSUMPTION;
-    let drainRate = drain.IDLE_DRAIN;
+    const primaryDrain = moving ? drain.MOVE_DRAIN : drain.IDLE_DRAIN;
+    state.batteryPrimary = Math.max(0, state.batteryPrimary - primaryDrain * level.drainMult * dt);
     if (state.isDashing) {
-      drainRate = drain.DASH_DRAIN;
-    } else if (moving) {
-      drainRate = drain.MOVE_DRAIN;
+      state.batteryAux = Math.max(0, state.batteryAux - drain.DASH_DRAIN * level.drainMult * dt);
+    } else {
+      // Recharge auxiliary cell while navigating an open safe sea-lane
+      const inSafeLane = gameObjects.seaLanes.some(
+        (lane) => lane.safe && Math.abs(playerY - lane.y) <= lane.height * 0.5
+      );
+      if (inSafeLane) {
+        state.batteryAux = Math.min(CONFIG.GAMEPLAY.AUX_BATTERY_CAPACITY, state.batteryAux + 8 * dt);
+      }
     }
-    state.battery = Math.max(0, state.battery - drainRate * level.drainMult * dt);
+    state.battery = state.batteryPrimary;
 
     // Half-life sextant alignment calculation toward nearest uncollected beacon
     let nearestBeacon = null;
@@ -776,9 +788,13 @@
       if (diff > 180) diff = 360 - diff;
       state.sextant.accuracy = Math.max(0, Math.round((1 - diff / 180) * 100));
       state.sextant.locked = diff <= 15;
-      // Gameplay reward: aligned sextant stabilizes & recharges battery
+      // Gameplay reward: aligned sextant stabilizes & recharges primary battery
       if (state.sextant.locked) {
-        state.battery = Math.min(CONFIG.GAMEPLAY.BATTERY_CAPACITY, state.battery + 6.5 * dt);
+        state.batteryPrimary = Math.min(
+          CONFIG.GAMEPLAY.BATTERY_CAPACITY,
+          state.batteryPrimary + 6.5 * dt
+        );
+        state.battery = state.batteryPrimary;
       }
     } else {
       state.sextant.accuracy = 100;
@@ -811,10 +827,11 @@
       shoal.warningActive = distToPlayer < 145;
 
       if (state.hitInvulnTimer <= 0 && distToPlayer < CONFIG.GAMEPLAY.PLAYER_RADIUS + shoal.radius) {
-        state.battery = Math.max(
+        state.batteryPrimary = Math.max(
           0,
-          state.battery - CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.SHOAL_IMPACT
+          state.batteryPrimary - CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.SHOAL_IMPACT
         );
+        state.battery = state.batteryPrimary;
         state.hitInvulnTimer = CONFIG.GAMEPLAY.HIT_INVULN_SEC;
         spawnPing(playerX, playerY, true);
       }
@@ -2263,20 +2280,25 @@
     }
 
     update() {
-      const total = state.battery / CONFIG.GAMEPLAY.BATTERY_CAPACITY;
-      this.primary = Math.min(1, total * 2);
-      this.auxiliary = Math.max(0, Math.min(1, (total - 0.5) * 2));
+      this.primary = state.batteryPrimary / CONFIG.GAMEPLAY.BATTERY_CAPACITY;
+      this.auxiliary = state.batteryAux / CONFIG.GAMEPLAY.AUX_BATTERY_CAPACITY;
     }
 
     render(ctx) {
       if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) return;
       const x = 24;
       const y = 108;
+      const priLow = this.primary < 0.25;
+      const auxLow = this.auxiliary < 0.25;
       ctx.save();
       ctx.font = '10px "Consolas", "Courier New", monospace';
-      ctx.fillStyle = CONFIG.PALETTE.textMuted;
+      ctx.fillStyle = priLow || auxLow ? CONFIG.PALETTE.danger : CONFIG.PALETTE.textMuted;
       ctx.textAlign = "left";
-      ctx.fillText("DUAL CELL // PRI / AUX", x, y - 4);
+      ctx.fillText(
+        `PRI ${Math.ceil(this.primary * 100)}%${priLow ? " [LOW]" : ""}  |  AUX ${Math.ceil(this.auxiliary * 100)}%${auxLow ? " [LOW]" : ""}`,
+        x,
+        y - 4
+      );
 
       // Primary cell
       ctx.fillStyle = "rgba(8, 16, 22, 0.85)";
