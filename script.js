@@ -159,9 +159,29 @@
       name: "Abyssal Choir",
       shoalCount: 8,
       shoalSpeedMult: 1.35,
-      drainMult: 1.3,
+      drainMult: 1.25,
       beaconsRequired: 5,
       greeting: "Telemetry complete. You heard the Choir and returned intact.",
+    },
+    {
+      id: 4,
+      code: "G0743-D",
+      name: "Crimson Core",
+      shoalCount: 10,
+      shoalSpeedMult: 1.55,
+      drainMult: 1.4,
+      beaconsRequired: 6,
+      greeting: "Core pressure contained. The facility shudders behind you.",
+    },
+    {
+      id: 5,
+      code: "G0743-E",
+      name: "Event Horizon",
+      shoalCount: 12,
+      shoalSpeedMult: 1.8,
+      drainMult: 1.55,
+      beaconsRequired: 7,
+      greeting: "IMPOSSIBLE. All five containment sectors calibrated. You survived G0743.",
     },
   ]);
 
@@ -212,6 +232,7 @@
   const state = {
     mode: GAME_STATES.MAIN_MENU,
     selectedLevelIndex: 0,
+    unlockedLevel: 1,
     elapsed: 0,
     sectorTime: 0,
     lastFrameTime: 0,
@@ -284,7 +305,11 @@
   }
 
   function startLevel(levelIndex = state.selectedLevelIndex) {
-    state.selectedLevelIndex = Math.max(0, Math.min(LEVELS.length - 1, levelIndex));
+    const targetIdx = Math.max(0, Math.min(LEVELS.length - 1, levelIndex));
+    if (targetIdx + 1 > state.unlockedLevel) {
+      return;
+    }
+    state.selectedLevelIndex = targetIdx;
     const level = getCurrentLevel();
 
     state.sectorTime = 0;
@@ -565,6 +590,10 @@
           startLevel(1);
         } else if (code === "Digit3") {
           startLevel(2);
+        } else if (code === "Digit4") {
+          startLevel(3);
+        } else if (code === "Digit5") {
+          startLevel(4);
         } else if (code === "Enter" || code === "Space") {
           startLevel(state.selectedLevelIndex);
         }
@@ -984,6 +1013,9 @@
               state.batteryAux * 3 +
               Math.max(0, 600 - state.sectorTime * 8)
           );
+          if (state.selectedLevelIndex + 2 > state.unlockedLevel) {
+            state.unlockedLevel = Math.min(LEVELS.length, state.selectedLevelIndex + 2);
+          }
           SoundFX.victory();
           setGameState(GAME_STATES.LEVEL_COMPLETED);
           return;
@@ -1440,7 +1472,7 @@
 
     const { width, height, centerX, centerY } = viewport;
     const panelW = Math.min(520, width - 48);
-    const panelH = state.mode === GAME_STATES.LEVEL_SELECT ? 340 : 270;
+    const panelH = state.mode === GAME_STATES.LEVEL_SELECT ? 420 : 270;
     const px = centerX - panelW / 2;
     const py = centerY - panelH / 2;
     const level = getCurrentLevel();
@@ -1690,16 +1722,22 @@
       ctx.fillText("SELECT CALIBRATION SECTOR", centerX, py + 44);
 
       LEVELS.forEach((lvl, idx) => {
-        const ly = py + 76 + idx * 62;
-        const label = `[${lvl.id}] ${lvl.code} // ${lvl.name.toUpperCase()}  (${lvl.beaconsRequired} BCN)`;
+        const isUnlocked = lvl.id <= state.unlockedLevel;
+        const ly = py + 66 + idx * 54;
+        const label = isUnlocked
+          ? `[${lvl.id}] ${lvl.code} // ${lvl.name.toUpperCase()}  (${lvl.beaconsRequired} BCN)`
+          : `[${lvl.id}] ${lvl.code} // LOCKED`;
         registerAndDrawButton(
           `level-${lvl.id}`,
           label,
           centerX - (panelW - 72) / 2,
           ly,
           panelW - 72,
-          46,
-          () => startLevel(idx)
+          42,
+          () => {
+            if (isUnlocked) startLevel(idx);
+          },
+          isUnlocked ? CONFIG.PALETTE.isotope : CONFIG.PALETTE.textMuted
         );
       });
 
