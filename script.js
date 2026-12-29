@@ -1968,14 +1968,21 @@
   }
 
   class HorizonMirror {
-    constructor(angleOffset, radiusFactor) {
+    constructor(angleOffset, radiusFactor, targetAngleDeg, label) {
       this.angleOffset = angleOffset;
       this.radiusFactor = radiusFactor;
+      this.targetAngleDeg = targetAngleDeg;
+      this.currentAngleDeg = 0;
+      this.angleDiff = 180;
+      this.safeToleranceDeg = 18;
+      this.partialToleranceDeg = 42;
+      this.status = "INCORRECT";
+      this.label = label || "M";
       this.x = viewport.centerX;
       this.y = viewport.centerY;
       this.rotation = angleOffset;
-      this.width = 46;
-      this.height = 8;
+      this.width = 48;
+      this.height = 9;
       this.aligned = false;
       this.pulse = 0;
     }
@@ -1986,32 +1993,72 @@
       this.x = viewport.centerX + Math.cos(angle) * orbitR;
       this.y = viewport.centerY + Math.sin(angle) * orbitR;
       this.rotation = angle + Math.PI * 0.5;
-      this.pulse += dt * 2.2;
+      this.pulse += dt * 2.4;
 
-      const aimAngle = Math.atan2(input.mouse.y - this.y, input.mouse.x - this.x);
-      const diff = Math.abs(Math.sin(aimAngle - this.rotation));
-      this.aligned = diff < 0.25;
+      this.currentAngleDeg = (((state.sextantAngle * 180) / Math.PI) % 360 + 360) % 360;
+      let diff = Math.abs(this.currentAngleDeg - this.targetAngleDeg);
+      if (diff > 180) diff = 360 - diff;
+      this.angleDiff = diff;
+
+      if (diff <= this.safeToleranceDeg) {
+        this.status = "CORRECT";
+        this.aligned = true;
+      } else if (diff <= this.partialToleranceDeg) {
+        this.status = "PARTIAL";
+        this.aligned = false;
+      } else {
+        this.status = "INCORRECT";
+        this.aligned = false;
+      }
     }
 
     render(ctx) {
       if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) return;
+      const isOk = this.status === "CORRECT";
+      const isPartial = this.status === "PARTIAL";
+      const strokeColor = isOk
+        ? CONFIG.PALETTE.isotope
+        : isPartial
+          ? CONFIG.PALETTE.amber
+          : CONFIG.PALETTE.danger;
+      const fillColor = isOk
+        ? "rgba(78, 225, 184, 0.38)"
+        : isPartial
+          ? "rgba(217, 119, 69, 0.28)"
+          : "rgba(224, 90, 90, 0.22)";
+
       ctx.save();
       ctx.translate(this.x, this.y);
       ctx.rotate(this.rotation);
 
-      ctx.fillStyle = this.aligned ? "rgba(78, 225, 184, 0.38)" : "rgba(22, 46, 56, 0.65)";
-      ctx.strokeStyle = this.aligned ? CONFIG.PALETTE.isotope : "rgba(120, 185, 200, 0.45)";
-      ctx.lineWidth = this.aligned ? 2 : 1.2;
+      ctx.fillStyle = fillColor;
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = isOk ? 2.2 : 1.4;
+      if (isPartial) ctx.setLineDash([6, 4]);
       ctx.fillRect(-this.width / 2, -this.height / 2, this.width, this.height);
       ctx.strokeRect(-this.width / 2, -this.height / 2, this.width, this.height);
+      ctx.setLineDash([]);
 
       // Specular glint line
-      ctx.strokeStyle = `rgba(210, 255, 245, ${(0.25 + 0.25 * Math.sin(this.pulse)).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(225, 255, 245, ${(0.25 + 0.25 * Math.sin(this.pulse)).toFixed(3)})`;
       ctx.beginPath();
       ctx.moveTo(-this.width * 0.32, 0);
       ctx.lineTo(this.width * 0.32, 0);
       ctx.stroke();
 
+      ctx.restore();
+
+      // Alignment feedback tag
+      ctx.save();
+      ctx.font = '10px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = strokeColor;
+      ctx.textAlign = "center";
+      const tag = isOk
+        ? `${this.label} OK [LOCK]`
+        : isPartial
+          ? `${this.label} ~${Math.round(this.angleDiff)}°`
+          : `${this.label} ERR (${Math.round(this.targetAngleDeg)}°)`;
+      ctx.fillText(tag, this.x, this.y - 18);
       ctx.restore();
     }
   }
@@ -2062,11 +2109,11 @@
     render(ctx) {
       if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) return;
       ctx.save();
-      ctx.fillStyle = "rgba(78, 225, 184, 0.035)";
+      ctx.fillStyle = this.safe ? "rgba(78, 225, 184, 0.055)" : "rgba(224, 90, 90, 0.035)";
       ctx.fillRect(0, this.y - this.height / 2, viewport.width, this.height);
 
-      ctx.strokeStyle = "rgba(78, 225, 184, 0.16)";
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = this.safe ? "rgba(78, 225, 184, 0.28)" : "rgba(224, 90, 90, 0.16)";
+      ctx.lineWidth = this.safe ? 1.4 : 1;
       ctx.setLineDash([12, 36]);
       ctx.lineDashOffset = -this.scrollOffset;
       ctx.beginPath();
@@ -2169,8 +2216,8 @@
   const gameObjects = {
     rig: new SextantRig(),
     mirrors: [
-      new HorizonMirror(0, 0.24),
-      new HorizonMirror(Math.PI, 0.24),
+      new HorizonMirror(0, 0.24, 45, "M1"),
+      new HorizonMirror(Math.PI, 0.24, 210, "M2"),
     ],
     rings: [
       new ContainmentRing(0.39, 0.06, [18, 22]),
@@ -2191,6 +2238,8 @@
       gameObjects.rings[i].update(dt);
     }
     for (let i = 0; i < gameObjects.seaLanes.length; i++) {
+      const mirror = gameObjects.mirrors[i];
+      gameObjects.seaLanes[i].safe = mirror ? mirror.status === "CORRECT" : true;
       gameObjects.seaLanes[i].update(dt);
     }
     if (gameObjects.shoalWrappers.length !== state.shoals.length) {
