@@ -2,17 +2,88 @@
   "use strict";
 
   // =========================================================================
+  // GAME STATES & TRANSITION RULES
+  // =========================================================================
+  const GAME_STATES = Object.freeze({
+    MAIN_MENU: "MAIN_MENU",
+    LEVEL_SELECT: "LEVEL_SELECT",
+    PLAYING: "PLAYING",
+    PAUSED: "PAUSED",
+    LEVEL_COMPLETED: "LEVEL_COMPLETED",
+    GAME_OVER: "GAME_OVER",
+    LEVEL_END_GREETINGS: "LEVEL_END_GREETINGS",
+  });
+
+  const ALLOWED_TRANSITIONS = Object.freeze({
+    [GAME_STATES.MAIN_MENU]: [GAME_STATES.LEVEL_SELECT, GAME_STATES.PLAYING],
+    [GAME_STATES.LEVEL_SELECT]: [GAME_STATES.MAIN_MENU, GAME_STATES.PLAYING],
+    [GAME_STATES.PLAYING]: [
+      GAME_STATES.PAUSED,
+      GAME_STATES.LEVEL_COMPLETED,
+      GAME_STATES.GAME_OVER,
+      GAME_STATES.MAIN_MENU,
+    ],
+    [GAME_STATES.PAUSED]: [
+      GAME_STATES.PLAYING,
+      GAME_STATES.LEVEL_SELECT,
+      GAME_STATES.MAIN_MENU,
+    ],
+    [GAME_STATES.LEVEL_COMPLETED]: [
+      GAME_STATES.LEVEL_END_GREETINGS,
+      GAME_STATES.PLAYING,
+      GAME_STATES.LEVEL_SELECT,
+      GAME_STATES.MAIN_MENU,
+    ],
+    [GAME_STATES.GAME_OVER]: [
+      GAME_STATES.PLAYING,
+      GAME_STATES.LEVEL_SELECT,
+      GAME_STATES.MAIN_MENU,
+    ],
+    [GAME_STATES.LEVEL_END_GREETINGS]: [
+      GAME_STATES.PLAYING,
+      GAME_STATES.LEVEL_SELECT,
+      GAME_STATES.MAIN_MENU,
+    ],
+  });
+
+  // =========================================================================
   // GAME CONFIGURATION
-  // Centralized tuning constants for display, atmosphere, controls, and UI.
+  // Centralized reusable constants for display, gameplay, and atmosphere.
   // =========================================================================
   const CONFIG = Object.freeze({
     TITLE: "G0743: ISOTOPE SEXTANT",
     SUBTITLE: "SECTOR 07 // DEEP DRIFT CALIBRATION",
-    VERSION: "v0.1.0-foundation",
+    VERSION: "v0.2.0-state-machine",
 
     LOOP: {
       MAX_DELTA_SEC: 0.05,
       FIXED_DPR_CAP: 2,
+    },
+
+    // Core reusable gameplay variables
+    GAMEPLAY: {
+      PLAYER_MOVE_SPEED: 240,
+      SEXTANT_ROTATION_SPEED: 0.45,
+      BATTERY_CAPACITY: 100,
+      DASH_SPEED: 520,
+      BATTERY_CONSUMPTION: {
+        IDLE_DRAIN: 1.2,
+        MOVE_DRAIN: 2.6,
+        DASH_DRAIN: 22.0,
+        PING_COST: 4.0,
+        SHOAL_IMPACT: 18.0,
+      },
+      SHOAL_MOVEMENT: {
+        BASE_SPEED: 78,
+        SPEED_VARIANCE: 34,
+        RADIUS: 18,
+        WAVE_AMP: 24,
+        WAVE_FREQ: 1.6,
+      },
+      PARTICLE_TRAIL_LIFETIME: 0.55,
+      BEACON_RADIUS: 16,
+      PLAYER_RADIUS: 18,
+      HIT_INVULN_SEC: 0.75,
     },
 
     PALETTE: {
@@ -27,8 +98,13 @@
       isotopeFaint: "rgba(78, 225, 184, 0.1)",
       amber: "#d97745",
       amberSoft: "rgba(217, 119, 69, 0.28)",
+      danger: "#e05a5a",
+      dangerSoft: "rgba(224, 90, 90, 0.25)",
+      panelBg: "rgba(5, 10, 15, 0.86)",
+      panelBorder: "rgba(78, 225, 184, 0.28)",
+      buttonHover: "rgba(78, 225, 184, 0.18)",
       textPrimary: "#d2e2dc",
-      textMuted: "rgba(155, 182, 174, 0.56)",
+      textMuted: "rgba(155, 182, 174, 0.62)",
       scanline: "rgba(0, 0, 0, 0.2)",
       vignetteEdge: "rgba(0, 0, 0, 0.82)",
     },
@@ -48,12 +124,40 @@
       PING_MAX_RADIUS: 210,
       MAX_PINGS: 8,
     },
-
-    CONTROLS: {
-      THRUST_SPEED: 220,
-      DRAG: 0.9,
-    },
   });
+
+  const LEVELS = Object.freeze([
+    {
+      id: 1,
+      code: "G0743-A",
+      name: "Drift Gate",
+      shoalCount: 4,
+      shoalSpeedMult: 0.85,
+      drainMult: 0.9,
+      beaconsRequired: 3,
+      greeting: "Bearing locked. The Drift Gate yields to steady hands.",
+    },
+    {
+      id: 2,
+      code: "G0743-B",
+      name: "Halide Trench",
+      shoalCount: 6,
+      shoalSpeedMult: 1.1,
+      drainMult: 1.1,
+      beaconsRequired: 4,
+      greeting: "Signal stabilized beneath the brine. Few make it past the Trench.",
+    },
+    {
+      id: 3,
+      code: "G0743-C",
+      name: "Abyssal Choir",
+      shoalCount: 8,
+      shoalSpeedMult: 1.35,
+      drainMult: 1.3,
+      beaconsRequired: 5,
+      greeting: "Telemetry complete. You heard the Choir and returned intact.",
+    },
+  ]);
 
   // =========================================================================
   // CANVAS & VIEWPORT STATE
@@ -79,7 +183,6 @@
 
   // =========================================================================
   // INPUT STATE
-  // Clean keyboard & mouse tracking for gameplay and reticle interaction.
   // =========================================================================
   const input = {
     keys: new Set(),
@@ -93,13 +196,18 @@
       inside: false,
       wheelDelta: 0,
     },
+    buttons: [],
+    hoveredButtonId: null,
   };
 
   // =========================================================================
   // GAME STATE
   // =========================================================================
   const state = {
+    mode: GAME_STATES.MAIN_MENU,
+    selectedLevelIndex: 0,
     elapsed: 0,
+    sectorTime: 0,
     lastFrameTime: 0,
     rafId: 0,
     fps: 60,
@@ -109,14 +217,105 @@
     showDiagnostics: false,
     calibrationOffset: { x: 0, y: 0, vx: 0, vy: 0 },
     sextantAngle: 0,
+    battery: CONFIG.GAMEPLAY.BATTERY_CAPACITY,
+    beaconsCollected: 0,
+    hitInvulnTimer: 0,
+    isDashing: false,
     stars: [],
     dust: [],
     pings: [],
+    trailParticles: [],
+    shoals: [],
+    beacons: [],
+    statusNote: "",
   };
 
   // =========================================================================
-  // INITIALIZATION HELPERS
+  // STATE MACHINE & LEVEL HELPERS
   // =========================================================================
+  function getCurrentLevel() {
+    return LEVELS[state.selectedLevelIndex] || LEVELS[0];
+  }
+
+  function setGameState(nextState) {
+    if (nextState === state.mode) return true;
+
+    const allowed = ALLOWED_TRANSITIONS[state.mode] || [];
+    if (!allowed.includes(nextState)) {
+      console.warn(`Invalid state transition: ${state.mode} -> ${nextState}`);
+      return false;
+    }
+
+    state.mode = nextState;
+    input.hoveredButtonId = null;
+    input.buttons = [];
+    return true;
+  }
+
+  function startLevel(levelIndex = state.selectedLevelIndex) {
+    state.selectedLevelIndex = Math.max(0, Math.min(LEVELS.length - 1, levelIndex));
+    const level = getCurrentLevel();
+
+    state.sectorTime = 0;
+    state.battery = CONFIG.GAMEPLAY.BATTERY_CAPACITY;
+    state.beaconsCollected = 0;
+    state.hitInvulnTimer = 0;
+    state.isDashing = false;
+    state.calibrationOffset.x = 0;
+    state.calibrationOffset.y = 0;
+    state.calibrationOffset.vx = 0;
+    state.calibrationOffset.vy = 0;
+    state.pings = [];
+    state.trailParticles = [];
+    state.statusNote = "";
+
+    spawnShoals(level);
+    spawnBeacons(level);
+    setGameState(GAME_STATES.PLAYING);
+  }
+
+  function spawnShoals(level) {
+    state.shoals = Array.from({ length: level.shoalCount }, (_, i) => {
+      const fromLeft = i % 2 === 0;
+      const baseY = viewport.height * (0.18 + ((i + 0.5) / level.shoalCount) * 0.64);
+      const speed =
+        (CONFIG.GAMEPLAY.SHOAL_MOVEMENT.BASE_SPEED +
+          (Math.random() - 0.5) * CONFIG.GAMEPLAY.SHOAL_MOVEMENT.SPEED_VARIANCE) *
+        level.shoalSpeedMult;
+
+      return {
+        x: Math.random() * viewport.width,
+        y: baseY,
+        baseY,
+        vx: fromLeft ? speed : -speed,
+        radius: CONFIG.GAMEPLAY.SHOAL_MOVEMENT.RADIUS + Math.random() * 6,
+        phase: Math.random() * Math.PI * 2,
+      };
+    });
+  }
+
+  function spawnBeacons(level) {
+    state.beacons = [];
+    const marginX = Math.max(80, viewport.width * 0.14);
+    const marginY = Math.max(90, viewport.height * 0.16);
+    for (let i = 0; i < level.beaconsRequired; i++) {
+      let bx = viewport.centerX;
+      let by = viewport.centerY;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        bx = marginX + Math.random() * Math.max(100, viewport.width - marginX * 2);
+        by = marginY + Math.random() * Math.max(100, viewport.height - marginY * 2);
+        if (Math.hypot(bx - viewport.centerX, by - viewport.centerY) > 95) break;
+      }
+      state.beacons.push({
+        x: bx,
+        y: by,
+        radius: CONFIG.GAMEPLAY.BEACON_RADIUS,
+        collected: false,
+        pulsePhase: Math.random() * Math.PI * 2,
+      });
+    }
+  }
+
   function createParticles() {
     state.stars = Array.from({ length: CONFIG.ATMOSPHERE.STAR_COUNT }, (_, i) => {
       const seed = (i + 1) * 9301;
@@ -169,15 +368,41 @@
       y,
       age: 0,
       duration: CONFIG.SEXTANT.PING_DURATION,
-      maxRadius: isSecondary ? CONFIG.SEXTANT.PING_MAX_RADIUS * 0.65 : CONFIG.SEXTANT.PING_MAX_RADIUS,
+      maxRadius: isSecondary
+        ? CONFIG.SEXTANT.PING_MAX_RADIUS * 0.65
+        : CONFIG.SEXTANT.PING_MAX_RADIUS,
       color: isSecondary ? CONFIG.PALETTE.amber : CONFIG.PALETTE.isotope,
     });
   }
 
+  function spawnTrailParticle(x, y, isDash) {
+    state.trailParticles.push({
+      x: x + (Math.random() - 0.5) * 8,
+      y: y + (Math.random() - 0.5) * 8,
+      age: 0,
+      lifetime: CONFIG.GAMEPLAY.PARTICLE_TRAIL_LIFETIME,
+      radius: isDash ? 3.2 : 2.0,
+      color: isDash ? CONFIG.PALETTE.amber : CONFIG.PALETTE.isotope,
+    });
+    if (state.trailParticles.length > 90) {
+      state.trailParticles.shift();
+    }
+  }
+
   // =========================================================================
-  // INPUT LISTENERS
+  // INPUT HANDLING MODULE
   // =========================================================================
-  function onKeyDown(event) {
+  function getButtonAt(x, y) {
+    for (let i = 0; i < input.buttons.length; i++) {
+      const b = input.buttons[i];
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  function handleKeyDown(event) {
     const code = event.code;
     if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(code)) {
       event.preventDefault();
@@ -186,86 +411,178 @@
     input.keys.add(code);
     input.lastKey = code;
 
-    if (!event.repeat) {
-      if (code === "KeyG") {
-        state.showGrid = !state.showGrid;
-      } else if (code === "KeyD" && event.shiftKey) {
-        state.showDiagnostics = !state.showDiagnostics;
-      } else if (code === "Space") {
-        const rx = viewport.centerX + state.calibrationOffset.x;
-        const ry = viewport.centerY + state.calibrationOffset.y;
-        spawnPing(rx, ry, false);
-      } else if (code === "KeyR") {
-        state.calibrationOffset.x = 0;
-        state.calibrationOffset.y = 0;
-        state.calibrationOffset.vx = 0;
-        state.calibrationOffset.vy = 0;
-      }
+    if (event.repeat) return;
+
+    // Global visual toggles
+    if (code === "KeyG") {
+      state.showGrid = !state.showGrid;
+      return;
+    }
+    if (code === "KeyD" && event.shiftKey) {
+      state.showDiagnostics = !state.showDiagnostics;
+      return;
+    }
+
+    // State-specific keyboard transitions
+    switch (state.mode) {
+      case GAME_STATES.MAIN_MENU:
+        if (code === "Enter" || code === "Space") {
+          setGameState(GAME_STATES.LEVEL_SELECT);
+        }
+        break;
+
+      case GAME_STATES.LEVEL_SELECT:
+        if (code === "Escape") {
+          setGameState(GAME_STATES.MAIN_MENU);
+        } else if (code === "Digit1") {
+          startLevel(0);
+        } else if (code === "Digit2") {
+          startLevel(1);
+        } else if (code === "Digit3") {
+          startLevel(2);
+        } else if (code === "Enter" || code === "Space") {
+          startLevel(state.selectedLevelIndex);
+        }
+        break;
+
+      case GAME_STATES.PLAYING:
+        if (code === "Escape" || code === "KeyP") {
+          setGameState(GAME_STATES.PAUSED);
+        } else if (code === "Space") {
+          const rx = viewport.centerX + state.calibrationOffset.x;
+          const ry = viewport.centerY + state.calibrationOffset.y;
+          if (state.battery >= CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.PING_COST) {
+            state.battery = Math.max(
+              0,
+              state.battery - CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.PING_COST
+            );
+            spawnPing(rx, ry, false);
+          }
+        } else if (code === "KeyR") {
+          state.calibrationOffset.x = 0;
+          state.calibrationOffset.y = 0;
+          state.calibrationOffset.vx = 0;
+          state.calibrationOffset.vy = 0;
+        }
+        break;
+
+      case GAME_STATES.PAUSED:
+        if (code === "Escape" || code === "KeyP") {
+          setGameState(GAME_STATES.PLAYING);
+        } else if (code === "KeyR") {
+          startLevel(state.selectedLevelIndex);
+        }
+        break;
+
+      case GAME_STATES.LEVEL_COMPLETED:
+        if (code === "Enter" || code === "Space") {
+          setGameState(GAME_STATES.LEVEL_END_GREETINGS);
+        } else if (code === "KeyR") {
+          startLevel(state.selectedLevelIndex);
+        }
+        break;
+
+      case GAME_STATES.LEVEL_END_GREETINGS:
+        if (code === "Enter" || code === "Space") {
+          const nextIdx = (state.selectedLevelIndex + 1) % LEVELS.length;
+          startLevel(nextIdx);
+        } else if (code === "Escape") {
+          setGameState(GAME_STATES.MAIN_MENU);
+        }
+        break;
+
+      case GAME_STATES.GAME_OVER:
+        if (code === "Enter" || code === "Space" || code === "KeyR") {
+          startLevel(state.selectedLevelIndex);
+        } else if (code === "Escape") {
+          setGameState(GAME_STATES.MAIN_MENU);
+        }
+        break;
+
+      default:
+        break;
     }
   }
 
-  function onKeyUp(event) {
+  function handleKeyUp(event) {
     input.keys.delete(event.code);
   }
 
-  function onMouseMove(event) {
+  function handleMouseMove(event) {
     const rect = canvas.getBoundingClientRect();
     input.mouse.x = event.clientX - rect.left;
     input.mouse.y = event.clientY - rect.top;
     input.mouse.normX = (input.mouse.x - viewport.centerX) / Math.max(1, viewport.centerX);
     input.mouse.normY = (input.mouse.y - viewport.centerY) / Math.max(1, viewport.centerY);
     input.mouse.inside = true;
+
+    const hovered = getButtonAt(input.mouse.x, input.mouse.y);
+    input.hoveredButtonId = hovered ? hovered.id : null;
   }
 
-  function onMouseDown(event) {
-    onMouseMove(event);
+  function handleMouseDown(event) {
+    handleMouseMove(event);
     input.mouse.isDown = true;
-    spawnPing(input.mouse.x, input.mouse.y, event.button === 2);
+
+    const clickedButton = getButtonAt(input.mouse.x, input.mouse.y);
+    if (clickedButton) {
+      clickedButton.onClick();
+      return;
+    }
+
+    if (state.mode === GAME_STATES.PLAYING) {
+      const cost = CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.PING_COST;
+      if (state.battery >= cost) {
+        state.battery = Math.max(0, state.battery - cost);
+        spawnPing(input.mouse.x, input.mouse.y, event.button === 2);
+      }
+    }
   }
 
-  function onMouseUp() {
+  function handleMouseUp() {
     input.mouse.isDown = false;
   }
 
-  function onMouseLeave() {
+  function handleMouseLeave() {
     input.mouse.inside = false;
     input.mouse.isDown = false;
+    input.hoveredButtonId = null;
   }
 
-  function onWheel(event) {
+  function handleWheel(event) {
     input.mouse.wheelDelta = event.deltaY;
-    state.sextantAngle += Math.sign(event.deltaY) * 0.08;
+    state.sextantAngle += Math.sign(event.deltaY) * CONFIG.GAMEPLAY.SEXTANT_ROTATION_SPEED * 0.2;
   }
 
-  function onContextMenu(event) {
+  function handleContextMenu(event) {
     event.preventDefault();
   }
 
-  function onBlur() {
+  function handleBlur() {
     input.keys.clear();
     input.mouse.isDown = false;
   }
 
-  function bindEvents() {
+  function bindInputEvents() {
     window.addEventListener("resize", resizeCanvas);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
 
-    canvas.addEventListener("mousemove", onMouseMove);
-    canvas.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("mouseup", onMouseUp);
-    canvas.addEventListener("mouseleave", onMouseLeave);
-    canvas.addEventListener("wheel", onWheel, { passive: true });
-    canvas.addEventListener("contextmenu", onContextMenu);
+    canvas.addEventListener("mousemove", handleMouseMove);
+    canvas.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("mouseup", handleMouseUp);
+    canvas.addEventListener("mouseleave", handleMouseLeave);
+    canvas.addEventListener("wheel", handleWheel, { passive: true });
+    canvas.addEventListener("contextmenu", handleContextMenu);
   }
 
   // =========================================================================
-  // UPDATE LOOP
+  // UPDATE MODULE
   // =========================================================================
-  function update(dt) {
+  function updateAtmosphere(dt) {
     state.elapsed += dt;
-    state.sextantAngle += CONFIG.ATMOSPHERE.RING_ROTATION_BASE * dt;
+    state.sextantAngle += CONFIG.GAMEPLAY.SEXTANT_ROTATION_SPEED * 0.1 * dt;
 
     // FPS tracking
     state.fpsAccumulator += dt;
@@ -276,33 +593,6 @@
       state.fpsFrames = 0;
     }
 
-    // Keyboard calibration drift (WASD / Arrow keys)
-    let ax = 0;
-    let ay = 0;
-    if (input.keys.has("KeyW") || input.keys.has("ArrowUp")) ay -= 1;
-    if (input.keys.has("KeyS") || input.keys.has("ArrowDown")) ay += 1;
-    if (input.keys.has("KeyA") || input.keys.has("ArrowLeft")) ax -= 1;
-    if (input.keys.has("KeyD") || input.keys.has("ArrowRight")) ax += 1;
-
-    if (ax !== 0 || ay !== 0) {
-      const mag = Math.hypot(ax, ay);
-      state.calibrationOffset.vx += (ax / mag) * CONFIG.CONTROLS.THRUST_SPEED * dt;
-      state.calibrationOffset.vy += (ay / mag) * CONFIG.CONTROLS.THRUST_SPEED * dt;
-    }
-
-    const dragFactor = Math.pow(CONFIG.CONTROLS.DRAG, dt * 60);
-    state.calibrationOffset.vx *= dragFactor;
-    state.calibrationOffset.vy *= dragFactor;
-    state.calibrationOffset.x += state.calibrationOffset.vx * dt;
-    state.calibrationOffset.y += state.calibrationOffset.vy * dt;
-
-    // Clamp calibration offset inside the viewport
-    const maxOffsetX = viewport.centerX * 0.72;
-    const maxOffsetY = viewport.centerY * 0.72;
-    state.calibrationOffset.x = Math.max(-maxOffsetX, Math.min(maxOffsetX, state.calibrationOffset.x));
-    state.calibrationOffset.y = Math.max(-maxOffsetY, Math.min(maxOffsetY, state.calibrationOffset.y));
-
-    // Update drifting isotope dust
     for (let i = 0; i < state.dust.length; i++) {
       const p = state.dust[i];
       p.x += (p.vx + Math.sin(state.elapsed * 0.4 + p.driftPhase) * 0.004) * dt;
@@ -315,7 +605,6 @@
       if (p.x > 1.02) p.x = -0.02;
     }
 
-    // Update active sonar/isotope pings
     for (let i = state.pings.length - 1; i >= 0; i--) {
       const ping = state.pings[i];
       ping.age += dt;
@@ -323,16 +612,147 @@
         state.pings.splice(i, 1);
       }
     }
+
+    for (let i = state.trailParticles.length - 1; i >= 0; i--) {
+      const tp = state.trailParticles[i];
+      tp.age += dt;
+      if (tp.age >= tp.lifetime) {
+        state.trailParticles.splice(i, 1);
+      }
+    }
+  }
+
+  function updatePlaying(dt) {
+    const level = getCurrentLevel();
+    state.sectorTime += dt;
+    if (state.hitInvulnTimer > 0) {
+      state.hitInvulnTimer = Math.max(0, state.hitInvulnTimer - dt);
+    }
+
+    // Player movement input
+    let ax = 0;
+    let ay = 0;
+    if (input.keys.has("KeyW") || input.keys.has("ArrowUp")) ay -= 1;
+    if (input.keys.has("KeyS") || input.keys.has("ArrowDown")) ay += 1;
+    if (input.keys.has("KeyA") || input.keys.has("ArrowLeft")) ax -= 1;
+    if (input.keys.has("KeyD") || input.keys.has("ArrowRight")) ax += 1;
+
+    const moving = ax !== 0 || ay !== 0;
+    const wantsDash = input.keys.has("ShiftLeft") || input.keys.has("ShiftRight");
+    state.isDashing = moving && wantsDash && state.battery > 0;
+
+    const speed = state.isDashing
+      ? CONFIG.GAMEPLAY.DASH_SPEED
+      : CONFIG.GAMEPLAY.PLAYER_MOVE_SPEED;
+
+    if (moving) {
+      const mag = Math.hypot(ax, ay);
+      state.calibrationOffset.vx = (ax / mag) * speed;
+      state.calibrationOffset.vy = (ay / mag) * speed;
+    } else {
+      const dragFactor = Math.pow(0.84, dt * 60);
+      state.calibrationOffset.vx *= dragFactor;
+      state.calibrationOffset.vy *= dragFactor;
+    }
+
+    state.calibrationOffset.x += state.calibrationOffset.vx * dt;
+    state.calibrationOffset.y += state.calibrationOffset.vy * dt;
+
+    // Clamp player within viewport
+    const maxOffsetX = viewport.centerX - 34;
+    const maxOffsetY = viewport.centerY - 56;
+    state.calibrationOffset.x = Math.max(
+      -maxOffsetX,
+      Math.min(maxOffsetX, state.calibrationOffset.x)
+    );
+    state.calibrationOffset.y = Math.max(
+      -maxOffsetY,
+      Math.min(maxOffsetY, state.calibrationOffset.y)
+    );
+
+    const playerX = viewport.centerX + state.calibrationOffset.x;
+    const playerY = viewport.centerY + state.calibrationOffset.y;
+
+    // Particle trail while moving
+    if (moving) {
+      spawnTrailParticle(playerX, playerY, state.isDashing);
+    }
+
+    // Battery drain
+    const drain = CONFIG.GAMEPLAY.BATTERY_CONSUMPTION;
+    let drainRate = drain.IDLE_DRAIN;
+    if (state.isDashing) {
+      drainRate = drain.DASH_DRAIN;
+    } else if (moving) {
+      drainRate = drain.MOVE_DRAIN;
+    }
+    state.battery = Math.max(0, state.battery - drainRate * level.drainMult * dt);
+
+    // Update shoal movement & collisions
+    for (let i = 0; i < state.shoals.length; i++) {
+      const shoal = state.shoals[i];
+      shoal.x += shoal.vx * dt;
+      shoal.y =
+        shoal.baseY +
+        Math.sin(state.sectorTime * CONFIG.GAMEPLAY.SHOAL_MOVEMENT.WAVE_FREQ + shoal.phase) *
+          CONFIG.GAMEPLAY.SHOAL_MOVEMENT.WAVE_AMP;
+
+      if (shoal.vx > 0 && shoal.x > viewport.width + shoal.radius * 2) {
+        shoal.x = -shoal.radius * 2;
+      } else if (shoal.vx < 0 && shoal.x < -shoal.radius * 2) {
+        shoal.x = viewport.width + shoal.radius * 2;
+      }
+
+      if (state.hitInvulnTimer <= 0) {
+        const dist = Math.hypot(playerX - shoal.x, playerY - shoal.y);
+        if (dist < CONFIG.GAMEPLAY.PLAYER_RADIUS + shoal.radius) {
+          state.battery = Math.max(
+            0,
+            state.battery - CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.SHOAL_IMPACT
+          );
+          state.hitInvulnTimer = CONFIG.GAMEPLAY.HIT_INVULN_SEC;
+          spawnPing(playerX, playerY, true);
+        }
+      }
+    }
+
+    // Check beacon collection
+    for (let i = 0; i < state.beacons.length; i++) {
+      const beacon = state.beacons[i];
+      if (beacon.collected) continue;
+      const dist = Math.hypot(playerX - beacon.x, playerY - beacon.y);
+      if (dist < CONFIG.GAMEPLAY.PLAYER_RADIUS + beacon.radius) {
+        beacon.collected = true;
+        state.beaconsCollected += 1;
+        spawnPing(beacon.x, beacon.y, false);
+        if (state.beaconsCollected >= level.beaconsRequired) {
+          setGameState(GAME_STATES.LEVEL_COMPLETED);
+          return;
+        }
+      }
+    }
+
+    // Check game over
+    if (state.battery <= 0) {
+      setGameState(GAME_STATES.GAME_OVER);
+    }
+  }
+
+  function update(dt) {
+    updateAtmosphere(dt);
+
+    if (state.mode === GAME_STATES.PLAYING) {
+      updatePlaying(dt);
+    }
   }
 
   // =========================================================================
-  // RENDERING
+  // RENDERING MODULE
   // =========================================================================
   function drawBackground() {
     const { width, height, centerX, centerY, minDim } = viewport;
     const breath = 0.5 + 0.5 * Math.sin(state.elapsed * CONFIG.ATMOSPHERE.BREATH_SPEED);
 
-    // Base deep-space radial gradient
     const bgGrad = ctx.createRadialGradient(
       centerX + input.mouse.normX * 26,
       centerY + input.mouse.normY * 22,
@@ -347,7 +767,6 @@
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle atmospheric haze pockets
     const hazeCool = ctx.createRadialGradient(
       width * 0.28,
       height * 0.34,
@@ -427,7 +846,6 @@
     }
     ctx.stroke();
 
-    // Primary axes
     ctx.strokeStyle = CONFIG.PALETTE.gridAccent;
     ctx.setLineDash([4, 8]);
     ctx.beginPath();
@@ -439,16 +857,83 @@
     ctx.restore();
   }
 
+  function drawTrailParticles() {
+    for (let i = 0; i < state.trailParticles.length; i++) {
+      const tp = state.trailParticles[i];
+      const alpha = Math.max(0, 1 - tp.age / tp.lifetime) * 0.65;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = tp.color;
+      ctx.beginPath();
+      ctx.arc(tp.x, tp.y, tp.radius * (1 - tp.age / tp.lifetime * 0.5), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawEntities() {
+    if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) {
+      return;
+    }
+
+    // Beacons
+    for (let i = 0; i < state.beacons.length; i++) {
+      const b = state.beacons[i];
+      if (b.collected) continue;
+      const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 3.2 + b.pulsePhase);
+
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.strokeStyle = CONFIG.PALETTE.isotope;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, b.radius * (0.85 + pulse * 0.25), 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(78, 225, 184, ${(0.25 + pulse * 0.35).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Shoals
+    for (let i = 0; i < state.shoals.length; i++) {
+      const s = state.shoals[i];
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.fillStyle = CONFIG.PALETTE.dangerSoft;
+      ctx.strokeStyle = CONFIG.PALETTE.danger;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, s.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = CONFIG.PALETTE.danger;
+      ctx.beginPath();
+      ctx.arc(Math.sign(s.vx) * 5, 0, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
   function drawIsotopeSextant() {
     const cx = viewport.centerX + state.calibrationOffset.x;
     const cy = viewport.centerY + state.calibrationOffset.y;
-    const baseR = viewport.minDim * 0.28;
+    const baseR =
+      state.mode === GAME_STATES.PLAYING || state.mode === GAME_STATES.PAUSED
+        ? viewport.minDim * 0.14
+        : viewport.minDim * 0.28;
     const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 1.4);
 
     ctx.save();
     ctx.translate(cx, cy);
 
-    // Outer dashed calibration ring
+    if (state.hitInvulnTimer > 0 && Math.floor(state.elapsed * 14) % 2 === 0) {
+      ctx.globalAlpha = 0.45;
+    }
+
     ctx.save();
     ctx.rotate(state.sextantAngle);
     ctx.strokeStyle = CONFIG.PALETTE.isotopeFaint;
@@ -459,7 +944,6 @@
     ctx.stroke();
     ctx.restore();
 
-    // Degree tick ring
     ctx.save();
     ctx.rotate(-state.sextantAngle * 0.65);
     const ticks = 48;
@@ -477,11 +961,12 @@
     }
     ctx.restore();
 
-    // Inner sextant arcs pointing toward cursor
     const pointerAngle = Math.atan2(input.mouse.y - cy, input.mouse.x - cx);
     ctx.save();
     ctx.rotate(pointerAngle);
-    ctx.strokeStyle = `rgba(78, 225, 184, ${(0.22 + pulse * 0.14).toFixed(3)})`;
+    ctx.strokeStyle = state.isDashing
+      ? CONFIG.PALETTE.amber
+      : `rgba(78, 225, 184, ${(0.22 + pulse * 0.14).toFixed(3)})`;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.arc(0, 0, baseR * 0.62, -0.55, 0.55);
@@ -493,18 +978,8 @@
     ctx.stroke();
     ctx.restore();
 
-    // Subtle isotope core glow
-    const coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, baseR * 0.24);
-    coreGrad.addColorStop(0, `rgba(78, 225, 184, ${(0.18 + pulse * 0.08).toFixed(3)})`);
-    coreGrad.addColorStop(1, "rgba(78, 225, 184, 0)");
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, baseR * 0.24, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Core crosshair mark
-    ctx.strokeStyle = CONFIG.PALETTE.isotope;
-    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = state.isDashing ? CONFIG.PALETTE.amber : CONFIG.PALETTE.isotope;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(-7, 0);
     ctx.lineTo(7, 0);
@@ -539,20 +1014,22 @@
     const my = input.mouse.y;
     const cx = viewport.centerX + state.calibrationOffset.x;
     const cy = viewport.centerY + state.calibrationOffset.y;
-    const r = input.mouse.isDown ? CONFIG.SEXTANT.RETICLE_RADIUS - 5 : CONFIG.SEXTANT.RETICLE_RADIUS;
+    const r = input.mouse.isDown
+      ? CONFIG.SEXTANT.RETICLE_RADIUS - 5
+      : CONFIG.SEXTANT.RETICLE_RADIUS;
 
-    // Sight line from sextant core to reticle
-    ctx.save();
-    ctx.strokeStyle = "rgba(78, 225, 184, 0.14)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 7]);
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(mx, my);
-    ctx.stroke();
-    ctx.restore();
+    if (state.mode === GAME_STATES.PLAYING) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(78, 225, 184, 0.14)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 7]);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(mx, my);
+      ctx.stroke();
+      ctx.restore();
+    }
 
-    // Reticle ring
     ctx.save();
     ctx.translate(mx, my);
     ctx.strokeStyle = input.mouse.isDown ? CONFIG.PALETTE.amber : CONFIG.PALETTE.isotope;
@@ -561,7 +1038,6 @@
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Corner ticks
     const tick = 7;
     ctx.beginPath();
     ctx.moveTo(-r - tick, 0);
@@ -574,17 +1050,18 @@
     ctx.lineTo(0, r + tick);
     ctx.stroke();
 
-    // Bearing readout
-    const dx = mx - cx;
-    const dy = my - cy;
-    const bearingDeg = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
-    const dist = Math.round(Math.hypot(dx, dy));
+    if (state.mode === GAME_STATES.PLAYING) {
+      const dx = mx - cx;
+      const dy = my - cy;
+      const bearingDeg = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
+      const dist = Math.round(Math.hypot(dx, dy));
 
-    ctx.font = '11px "Consolas", "Courier New", monospace';
-    ctx.fillStyle = CONFIG.PALETTE.textPrimary;
-    ctx.fillText(`BRG ${bearingDeg.toFixed(1).padStart(5, "0")}°`, r + 12, -4);
-    ctx.fillStyle = CONFIG.PALETTE.textMuted;
-    ctx.fillText(`RNG ${String(dist).padStart(4, "0")}m`, r + 12, 11);
+      ctx.font = '11px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.textPrimary;
+      ctx.fillText(`BRG ${bearingDeg.toFixed(1).padStart(5, "0")}°`, r + 12, -4);
+      ctx.fillStyle = CONFIG.PALETTE.textMuted;
+      ctx.fillText(`RNG ${String(dist).padStart(4, "0")}m`, r + 12, 11);
+    }
 
     ctx.restore();
   }
@@ -592,13 +1069,11 @@
   function drawAtmosphereOverlays() {
     const { width, height, centerX, centerY, minDim } = viewport;
 
-    // Subtle scanlines
     ctx.fillStyle = CONFIG.PALETTE.scanline;
     for (let y = 0; y < height; y += CONFIG.ATMOSPHERE.SCANLINE_STEP) {
       ctx.fillRect(0, y, width, 1);
     }
 
-    // Vignette
     const vig = ctx.createRadialGradient(
       centerX,
       centerY,
@@ -612,18 +1087,198 @@
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, width, height);
 
-    // Occasional faint phosphor flicker
     const flicker =
-      Math.sin(state.elapsed * 37.3) * Math.sin(state.elapsed * 13.7) * CONFIG.ATMOSPHERE.FLICKER_STRENGTH;
+      Math.sin(state.elapsed * 37.3) *
+      Math.sin(state.elapsed * 13.7) *
+      CONFIG.ATMOSPHERE.FLICKER_STRENGTH;
     if (flicker > 0.015) {
       ctx.fillStyle = `rgba(78, 225, 184, ${(flicker * 0.25).toFixed(4)})`;
       ctx.fillRect(0, 0, width, height);
     }
   }
 
+  function registerAndDrawButton(id, label, x, y, w, h, onClick, accent = CONFIG.PALETTE.isotope) {
+    input.buttons.push({ id, x, y, w, h, onClick });
+    const isHovered = input.hoveredButtonId === id;
+
+    ctx.save();
+    ctx.fillStyle = isHovered ? CONFIG.PALETTE.buttonHover : "rgba(8, 16, 22, 0.85)";
+    ctx.strokeStyle = isHovered ? accent : CONFIG.PALETTE.panelBorder;
+    ctx.lineWidth = isHovered ? 1.8 : 1.1;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.font = 'bold 13px "Consolas", "Courier New", monospace';
+    ctx.fillStyle = isHovered ? accent : CONFIG.PALETTE.textPrimary;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+    ctx.restore();
+  }
+
+  function drawStateOverlay() {
+    input.buttons = [];
+    if (state.mode === GAME_STATES.PLAYING) return;
+
+    const { width, height, centerX, centerY } = viewport;
+    const panelW = Math.min(520, width - 48);
+    const panelH = state.mode === GAME_STATES.LEVEL_SELECT ? 340 : 270;
+    const px = centerX - panelW / 2;
+    const py = centerY - panelH / 2;
+    const level = getCurrentLevel();
+
+    ctx.save();
+    ctx.fillStyle = "rgba(2, 4, 7, 0.58)";
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.fillStyle = CONFIG.PALETTE.panelBg;
+    ctx.strokeStyle = CONFIG.PALETTE.panelBorder;
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(px, py, panelW, panelH);
+    ctx.strokeRect(px, py, panelW, panelH);
+
+    ctx.textAlign = "center";
+    const btnW = Math.min(260, panelW - 80);
+    const btnH = 40;
+    const bx = centerX - btnW / 2;
+
+    if (state.mode === GAME_STATES.MAIN_MENU) {
+      ctx.font = 'bold 22px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.textPrimary;
+      ctx.fillText(CONFIG.TITLE, centerX, py + 58);
+
+      ctx.font = '12px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.isotope;
+      ctx.fillText(CONFIG.SUBTITLE, centerX, py + 84);
+
+      registerAndDrawButton("menu-select", "LEVEL SELECTION", bx, py + 124, btnW, btnH, () =>
+        setGameState(GAME_STATES.LEVEL_SELECT)
+      );
+      registerAndDrawButton("menu-quick", "QUICK LAUNCH // SECTOR 1", bx, py + 178, btnW, btnH, () =>
+        startLevel(0)
+      );
+    } else if (state.mode === GAME_STATES.LEVEL_SELECT) {
+      ctx.font = 'bold 18px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.textPrimary;
+      ctx.fillText("SELECT CALIBRATION SECTOR", centerX, py + 44);
+
+      LEVELS.forEach((lvl, idx) => {
+        const ly = py + 76 + idx * 62;
+        const label = `[${lvl.id}] ${lvl.code} // ${lvl.name.toUpperCase()}  (${lvl.beaconsRequired} BCN)`;
+        registerAndDrawButton(
+          `level-${lvl.id}`,
+          label,
+          centerX - (panelW - 72) / 2,
+          ly,
+          panelW - 72,
+          46,
+          () => startLevel(idx)
+        );
+      });
+
+      registerAndDrawButton("select-back", "BACK TO MENU", bx, py + panelH - 58, btnW, 38, () =>
+        setGameState(GAME_STATES.MAIN_MENU)
+      );
+    } else if (state.mode === GAME_STATES.PAUSED) {
+      ctx.font = 'bold 20px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.amber;
+      ctx.fillText("SYSTEM PAUSED", centerX, py + 48);
+
+      ctx.font = '12px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.textMuted;
+      ctx.fillText(`${level.code} // ${level.name.toUpperCase()}`, centerX, py + 72);
+
+      registerAndDrawButton("pause-resume", "RESUME", bx, py + 100, btnW, 36, () =>
+        setGameState(GAME_STATES.PLAYING)
+      );
+      registerAndDrawButton("pause-restart", "RESTART SECTOR", bx, py + 146, btnW, 36, () =>
+        startLevel(state.selectedLevelIndex)
+      );
+      registerAndDrawButton("pause-levels", "LEVEL SELECTION", bx, py + 192, btnW, 36, () =>
+        setGameState(GAME_STATES.LEVEL_SELECT)
+      );
+    } else if (state.mode === GAME_STATES.LEVEL_COMPLETED) {
+      ctx.font = 'bold 20px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.isotope;
+      ctx.fillText("LEVEL COMPLETED", centerX, py + 52);
+
+      ctx.font = '12px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.textPrimary;
+      ctx.fillText(
+        `${level.code} // ${state.beaconsCollected}/${level.beaconsRequired} BEACONS  |  ${state.sectorTime.toFixed(1)}s`,
+        centerX,
+        py + 82
+      );
+
+      registerAndDrawButton("comp-greet", "CONTINUE TO LOG", bx, py + 114, btnW, 38, () =>
+        setGameState(GAME_STATES.LEVEL_END_GREETINGS)
+      );
+      registerAndDrawButton("comp-replay", "REPLAY SECTOR", bx, py + 162, btnW, 36, () =>
+        startLevel(state.selectedLevelIndex)
+      );
+      registerAndDrawButton("comp-levels", "LEVEL SELECTION", bx, py + 206, btnW, 36, () =>
+        setGameState(GAME_STATES.LEVEL_SELECT)
+      );
+    } else if (state.mode === GAME_STATES.LEVEL_END_GREETINGS) {
+      ctx.font = 'bold 18px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.isotope;
+      ctx.fillText("TRANSMISSION // SECTOR CLEARED", centerX, py + 48);
+
+      ctx.font = '12px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.textPrimary;
+      ctx.fillText(level.greeting, centerX, py + 86);
+
+      const nextIdx = (state.selectedLevelIndex + 1) % LEVELS.length;
+      const nextLabel =
+        state.selectedLevelIndex + 1 < LEVELS.length ? "NEXT SECTOR" : "RESTART FROM SECTOR 1";
+
+      registerAndDrawButton("greet-next", nextLabel, bx, py + 122, btnW, 38, () =>
+        startLevel(nextIdx)
+      );
+      registerAndDrawButton("greet-levels", "LEVEL SELECTION", bx, py + 170, btnW, 36, () =>
+        setGameState(GAME_STATES.LEVEL_SELECT)
+      );
+      registerAndDrawButton("greet-menu", "MAIN MENU", bx, py + 214, btnW, 36, () =>
+        setGameState(GAME_STATES.MAIN_MENU)
+      );
+    } else if (state.mode === GAME_STATES.GAME_OVER) {
+      ctx.font = 'bold 22px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.danger;
+      ctx.fillText("SIGNAL LOST // GAME OVER", centerX, py + 52);
+
+      ctx.font = '12px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.textMuted;
+      ctx.fillText(
+        `BATTERY DEPLETED IN ${level.code} (${state.beaconsCollected}/${level.beaconsRequired} BCN)`,
+        centerX,
+        py + 82
+      );
+
+      registerAndDrawButton(
+        "over-retry",
+        "RETRY SECTOR",
+        bx,
+        py + 114,
+        btnW,
+        38,
+        () => startLevel(state.selectedLevelIndex),
+        CONFIG.PALETTE.danger
+      );
+      registerAndDrawButton("over-levels", "LEVEL SELECTION", bx, py + 162, btnW, 36, () =>
+        setGameState(GAME_STATES.LEVEL_SELECT)
+      );
+      registerAndDrawButton("over-menu", "MAIN MENU", bx, py + 206, btnW, 36, () =>
+        setGameState(GAME_STATES.MAIN_MENU)
+      );
+    }
+
+    ctx.restore();
+  }
+
   function drawHUD() {
     const { width, height } = viewport;
     const pad = 24;
+    const level = getCurrentLevel();
 
     ctx.save();
 
@@ -634,19 +1289,48 @@
 
     ctx.font = '11px "Consolas", "Courier New", monospace';
     ctx.fillStyle = CONFIG.PALETTE.isotope;
-    ctx.fillText(CONFIG.SUBTITLE, pad, pad + 32);
+    ctx.fillText(`STATE: ${state.mode}  |  ${level.code}`, pad, pad + 32);
 
     // Top-right status block
     ctx.textAlign = "right";
     ctx.fillStyle = CONFIG.PALETTE.textMuted;
     ctx.fillText(`SYS: ONLINE // ${CONFIG.VERSION}`, width - pad, pad + 14);
-    ctx.fillText(`FPS: ${String(state.fps).padStart(2, "0")}  |  GRID: ${state.showGrid ? "ON" : "OFF"}`, width - pad, pad + 32);
+    ctx.fillText(
+      `FPS: ${String(state.fps).padStart(2, "0")}  |  GRID: ${state.showGrid ? "ON" : "OFF"}`,
+      width - pad,
+      pad + 32
+    );
+
+    // Active gameplay telemetry bar (battery + beacons)
+    if (state.mode === GAME_STATES.PLAYING || state.mode === GAME_STATES.PAUSED) {
+      const barW = 190;
+      const barH = 10;
+      const bx = pad;
+      const by = pad + 48;
+      const pct = state.battery / CONFIG.GAMEPLAY.BATTERY_CAPACITY;
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(8, 16, 22, 0.85)";
+      ctx.fillRect(bx, by, barW, barH);
+      ctx.fillStyle =
+        pct < 0.25 ? CONFIG.PALETTE.danger : state.isDashing ? CONFIG.PALETTE.amber : CONFIG.PALETTE.isotope;
+      ctx.fillRect(bx, by, barW * pct, barH);
+      ctx.strokeStyle = CONFIG.PALETTE.panelBorder;
+      ctx.strokeRect(bx, by, barW, barH);
+
+      ctx.fillStyle = CONFIG.PALETTE.textPrimary;
+      ctx.fillText(
+        `BAT ${Math.ceil(state.battery)}%  |  BCN ${state.beaconsCollected}/${level.beaconsRequired}`,
+        bx,
+        by + 26
+      );
+    }
 
     // Bottom-left control hints
     ctx.textAlign = "left";
     ctx.fillStyle = CONFIG.PALETTE.textMuted;
     ctx.fillText(
-      "WASD/ARROWS: CALIBRATE  |  MOUSE: AIM  |  CLICK/SPACE: PING  |  G: GRID  |  R: RESET",
+      "WASD/ARROWS: MOVE  |  SHIFT: DASH  |  CLICK/SPACE: PING  |  ESC/P: PAUSE  |  G: GRID",
       pad,
       height - pad
     );
@@ -654,21 +1338,28 @@
     // Bottom-right input state indicator
     ctx.textAlign = "right";
     const activeKeys = input.keys.size > 0 ? Array.from(input.keys).join("+") : "IDLE";
-    ctx.fillStyle = input.keys.size > 0 || input.mouse.isDown ? CONFIG.PALETTE.isotope : CONFIG.PALETTE.textMuted;
+    ctx.fillStyle =
+      input.keys.size > 0 || input.mouse.isDown
+        ? CONFIG.PALETTE.isotope
+        : CONFIG.PALETTE.textMuted;
     ctx.fillText(`INPUT: ${activeKeys}`, width - pad, height - pad);
 
     // Optional diagnostics overlay (Shift + D)
     if (state.showDiagnostics) {
       ctx.textAlign = "left";
       ctx.fillStyle = CONFIG.PALETTE.amber;
-      const diagY = pad + 62;
+      const diagY = pad + 98;
       ctx.fillText(`DIAG // VIEWPORT: ${width}x${height} @ ${viewport.dpr}x DPR`, pad, diagY);
       ctx.fillText(
         `DIAG // OFFSET: (${state.calibrationOffset.x.toFixed(1)}, ${state.calibrationOffset.y.toFixed(1)})`,
         pad,
         diagY + 16
       );
-      ctx.fillText(`DIAG // PINGS: ${state.pings.length}/${CONFIG.SEXTANT.MAX_PINGS}`, pad, diagY + 32);
+      ctx.fillText(
+        `DIAG // PINGS: ${state.pings.length}/${CONFIG.SEXTANT.MAX_PINGS}  |  TRAIL: ${state.trailParticles.length}`,
+        pad,
+        diagY + 32
+      );
     }
 
     ctx.restore();
@@ -678,8 +1369,11 @@
     drawBackground();
     drawStarsAndDust();
     drawTelemetryGrid();
+    drawEntities();
+    drawTrailParticles();
     drawIsotopeSextant();
     drawPings();
+    drawStateOverlay();
     drawReticle();
     drawAtmosphereOverlays();
     drawHUD();
@@ -706,7 +1400,7 @@
   function init() {
     createParticles();
     resizeCanvas();
-    bindEvents();
+    bindInputEvents();
     state.rafId = window.requestAnimationFrame(loop);
   }
 
