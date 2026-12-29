@@ -1853,11 +1853,316 @@
     ctx.restore();
   }
 
+  // =========================================================================
+  // PHASE 5: REUSABLE GAMEPLAY OBJECTS
+  // Each object encapsulates position, rotation, dimensions, movement,
+  // interaction state, and separate update(dt) / render(ctx) methods.
+  // =========================================================================
+
+  class SextantRig {
+    constructor() {
+      this.x = viewport.centerX;
+      this.y = viewport.centerY;
+      this.vx = 0;
+      this.vy = 0;
+      this.rotation = 0;
+      this.radius = CONFIG.GAMEPLAY.PLAYER_RADIUS;
+      this.isDashing = false;
+      this.invulnTimer = 0;
+    }
+
+    update(dt) {
+      this.x = viewport.centerX + state.calibrationOffset.x;
+      this.y = viewport.centerY + state.calibrationOffset.y;
+      this.vx = state.calibrationOffset.vx;
+      this.vy = state.calibrationOffset.vy;
+      this.rotation = Math.atan2(input.mouse.y - this.y, input.mouse.x - this.x);
+      this.isDashing = state.isDashing;
+      this.invulnTimer = state.hitInvulnTimer;
+    }
+
+    render(ctx) {
+      if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) return;
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(this.rotation);
+
+      // Subtle directional prow representing the half-life sextant rig body
+      ctx.strokeStyle = this.isDashing ? CONFIG.PALETTE.amber : CONFIG.PALETTE.isotope;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(this.radius + 6, 0);
+      ctx.lineTo(-this.radius * 0.7, -this.radius * 0.55);
+      ctx.lineTo(-this.radius * 0.35, 0);
+      ctx.lineTo(-this.radius * 0.7, this.radius * 0.55);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
+  class HorizonMirror {
+    constructor(angleOffset, radiusFactor) {
+      this.angleOffset = angleOffset;
+      this.radiusFactor = radiusFactor;
+      this.x = viewport.centerX;
+      this.y = viewport.centerY;
+      this.rotation = angleOffset;
+      this.width = 46;
+      this.height = 8;
+      this.aligned = false;
+      this.pulse = 0;
+    }
+
+    update(dt) {
+      const orbitR = viewport.minDim * this.radiusFactor;
+      const angle = this.angleOffset + state.sextantAngle * 0.45;
+      this.x = viewport.centerX + Math.cos(angle) * orbitR;
+      this.y = viewport.centerY + Math.sin(angle) * orbitR;
+      this.rotation = angle + Math.PI * 0.5;
+      this.pulse += dt * 2.2;
+
+      const aimAngle = Math.atan2(input.mouse.y - this.y, input.mouse.x - this.x);
+      const diff = Math.abs(Math.sin(aimAngle - this.rotation));
+      this.aligned = diff < 0.25;
+    }
+
+    render(ctx) {
+      if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) return;
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(this.rotation);
+
+      ctx.fillStyle = this.aligned ? "rgba(78, 225, 184, 0.38)" : "rgba(22, 46, 56, 0.65)";
+      ctx.strokeStyle = this.aligned ? CONFIG.PALETTE.isotope : "rgba(120, 185, 200, 0.45)";
+      ctx.lineWidth = this.aligned ? 2 : 1.2;
+      ctx.fillRect(-this.width / 2, -this.height / 2, this.width, this.height);
+      ctx.strokeRect(-this.width / 2, -this.height / 2, this.width, this.height);
+
+      // Specular glint line
+      ctx.strokeStyle = `rgba(210, 255, 245, ${(0.25 + 0.25 * Math.sin(this.pulse)).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.moveTo(-this.width * 0.32, 0);
+      ctx.lineTo(this.width * 0.32, 0);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
+
+  class ContainmentRing {
+    constructor(radiusFactor, rotationSpeed, dashPattern) {
+      this.radiusFactor = radiusFactor;
+      this.rotation = 0;
+      this.rotationSpeed = rotationSpeed;
+      this.dashPattern = dashPattern;
+      this.active = true;
+    }
+
+    update(dt) {
+      this.rotation += this.rotationSpeed * dt;
+    }
+
+    render(ctx) {
+      const r = viewport.minDim * this.radiusFactor;
+      ctx.save();
+      ctx.translate(viewport.centerX, viewport.centerY);
+      ctx.rotate(this.rotation);
+      ctx.strokeStyle = this.active ? "rgba(78, 225, 184, 0.14)" : "rgba(224, 90, 90, 0.16)";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash(this.dashPattern);
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  class SafeSeaLane {
+    constructor(index) {
+      this.index = index;
+      this.y = viewport.height * (0.3 + index * 0.4);
+      this.height = 54;
+      this.scrollOffset = 0;
+      this.speed = 38 + index * 12;
+      this.safe = true;
+    }
+
+    update(dt) {
+      this.y = viewport.height * (0.3 + this.index * 0.4);
+      this.scrollOffset = (this.scrollOffset + this.speed * dt) % 48;
+    }
+
+    render(ctx) {
+      if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) return;
+      ctx.save();
+      ctx.fillStyle = "rgba(78, 225, 184, 0.035)";
+      ctx.fillRect(0, this.y - this.height / 2, viewport.width, this.height);
+
+      ctx.strokeStyle = "rgba(78, 225, 184, 0.16)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([12, 36]);
+      ctx.lineDashOffset = -this.scrollOffset;
+      ctx.beginPath();
+      ctx.moveTo(0, this.y);
+      ctx.lineTo(viewport.width, this.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  class MovingShoal {
+    constructor(data) {
+      this.data = data;
+      this.x = data.x;
+      this.y = data.y;
+      this.vx = data.vx;
+      this.radius = data.radius;
+      this.rotation = 0;
+      this.threat = true;
+    }
+
+    update(dt) {
+      this.x = this.data.x;
+      this.y = this.data.y;
+      this.vx = this.data.vx;
+      this.rotation += dt * (this.vx >= 0 ? 1.4 : -1.4);
+    }
+
+    render(ctx) {
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(this.rotation);
+      ctx.strokeStyle = "rgba(224, 90, 90, 0.36)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.radius + 5, 0, Math.PI * 1.35);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  class DualBatteryGauge {
+    constructor() {
+      this.primary = 1;
+      this.auxiliary = 1;
+      this.width = 190;
+      this.height = 6;
+    }
+
+    update() {
+      const total = state.battery / CONFIG.GAMEPLAY.BATTERY_CAPACITY;
+      this.primary = Math.min(1, total * 2);
+      this.auxiliary = Math.max(0, Math.min(1, (total - 0.5) * 2));
+    }
+
+    render(ctx) {
+      if (state.mode !== GAME_STATES.PLAYING && state.mode !== GAME_STATES.PAUSED) return;
+      const x = 24;
+      const y = 108;
+      ctx.save();
+      ctx.font = '10px "Consolas", "Courier New", monospace';
+      ctx.fillStyle = CONFIG.PALETTE.textMuted;
+      ctx.textAlign = "left";
+      ctx.fillText("DUAL CELL // PRI / AUX", x, y - 4);
+
+      // Primary cell
+      ctx.fillStyle = "rgba(8, 16, 22, 0.85)";
+      ctx.fillRect(x, y, this.width * 0.48, this.height);
+      ctx.fillStyle = this.primary < 0.35 ? CONFIG.PALETTE.danger : CONFIG.PALETTE.isotope;
+      ctx.fillRect(x, y, this.width * 0.48 * this.primary, this.height);
+      ctx.strokeStyle = CONFIG.PALETTE.panelBorder;
+      ctx.strokeRect(x, y, this.width * 0.48, this.height);
+
+      // Auxiliary cell
+      const ax = x + this.width * 0.52;
+      ctx.fillStyle = "rgba(8, 16, 22, 0.85)";
+      ctx.fillRect(ax, y, this.width * 0.48, this.height);
+      ctx.fillStyle = this.auxiliary < 0.2 ? CONFIG.PALETTE.amber : CONFIG.PALETTE.isotope;
+      ctx.fillRect(ax, y, this.width * 0.48 * this.auxiliary, this.height);
+      ctx.strokeStyle = CONFIG.PALETTE.panelBorder;
+      ctx.strokeRect(ax, y, this.width * 0.48, this.height);
+      ctx.restore();
+    }
+  }
+
+  class ParticleTrailPool {
+    constructor() {
+      this.maxCount = 90;
+    }
+
+    update() {
+      // Driven by state.trailParticles lifecycle in updateAtmosphere
+    }
+
+    render(ctx) {
+      drawTrailParticles();
+    }
+  }
+
+  const gameObjects = {
+    rig: new SextantRig(),
+    mirrors: [
+      new HorizonMirror(0, 0.24),
+      new HorizonMirror(Math.PI, 0.24),
+    ],
+    rings: [
+      new ContainmentRing(0.39, 0.06, [18, 22]),
+      new ContainmentRing(0.49, -0.04, [6, 18]),
+    ],
+    seaLanes: [new SafeSeaLane(0), new SafeSeaLane(1)],
+    shoalWrappers: [],
+    dualBattery: new DualBatteryGauge(),
+    trailPool: new ParticleTrailPool(),
+  };
+
+  function updateGameObjects(dt) {
+    gameObjects.rig.update(dt);
+    for (let i = 0; i < gameObjects.mirrors.length; i++) {
+      gameObjects.mirrors[i].update(dt);
+    }
+    for (let i = 0; i < gameObjects.rings.length; i++) {
+      gameObjects.rings[i].update(dt);
+    }
+    for (let i = 0; i < gameObjects.seaLanes.length; i++) {
+      gameObjects.seaLanes[i].update(dt);
+    }
+    if (gameObjects.shoalWrappers.length !== state.shoals.length) {
+      gameObjects.shoalWrappers = state.shoals.map((s) => new MovingShoal(s));
+    }
+    for (let i = 0; i < gameObjects.shoalWrappers.length; i++) {
+      gameObjects.shoalWrappers[i].update(dt);
+    }
+    gameObjects.dualBattery.update(dt);
+    gameObjects.trailPool.update(dt);
+  }
+
+  function renderGameObjects() {
+    for (let i = 0; i < gameObjects.seaLanes.length; i++) {
+      gameObjects.seaLanes[i].render(ctx);
+    }
+    for (let i = 0; i < gameObjects.rings.length; i++) {
+      gameObjects.rings[i].render(ctx);
+    }
+    for (let i = 0; i < gameObjects.mirrors.length; i++) {
+      gameObjects.mirrors[i].render(ctx);
+    }
+    if (state.mode === GAME_STATES.PLAYING || state.mode === GAME_STATES.PAUSED) {
+      for (let i = 0; i < gameObjects.shoalWrappers.length; i++) {
+        gameObjects.shoalWrappers[i].render(ctx);
+      }
+    }
+    gameObjects.rig.render(ctx);
+    gameObjects.dualBattery.render(ctx);
+  }
+
   function render() {
     drawBackground();
     drawStarsAndDust();
     drawCyclotronFacility();
     drawTelemetryGrid();
+    renderGameObjects();
     drawEntities();
     drawTrailParticles();
     drawIsotopeSextant();
@@ -1881,6 +2186,7 @@
     const dt = Math.min(Math.max(rawDt, 0), CONFIG.LOOP.MAX_DELTA_SEC);
 
     update(dt);
+    updateGameObjects(dt);
     render();
 
     state.rafId = window.requestAnimationFrame(loop);
