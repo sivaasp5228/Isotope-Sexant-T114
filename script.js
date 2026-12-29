@@ -1365,9 +1365,253 @@
     ctx.restore();
   }
 
+  function drawCyclotronFacility() {
+    const { width, height, centerX, centerY, minDim } = viewport;
+    const outerR = minDim * 0.44;
+    const innerR = minDim * 0.34;
+    const midR = (outerR + innerR) * 0.5;
+    const ringThickness = outerR - innerR;
+    const t = state.elapsed;
+
+    ctx.save();
+
+    // 1. Structural diagonal trusses behind the containment ring
+    ctx.strokeStyle = "rgba(18, 34, 46, 0.55)";
+    ctx.lineWidth = 6;
+    const trussAngles = [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75];
+    for (let i = 0; i < trussAngles.length; i++) {
+      const a = trussAngles[i];
+      ctx.beginPath();
+      ctx.moveTo(centerX + Math.cos(a) * innerR, centerY + Math.sin(a) * innerR);
+      ctx.lineTo(
+        centerX + Math.cos(a) * Math.max(width, height) * 0.8,
+        centerY + Math.sin(a) * Math.max(width, height) * 0.8
+      );
+      ctx.stroke();
+    }
+
+    // 2. Electrical conduits radiating from the corners with animated cyan pulses
+    const conduitAnchors = [
+      { x: 0, y: height * 0.22 },
+      { x: 0, y: height * 0.78 },
+      { x: width, y: height * 0.22 },
+      { x: width, y: height * 0.78 },
+    ];
+    for (let i = 0; i < conduitAnchors.length; i++) {
+      const anchor = conduitAnchors[i];
+      const angle = Math.atan2(anchor.y - centerY, anchor.x - centerX);
+      const tx = centerX + Math.cos(angle) * outerR;
+      const ty = centerY + Math.sin(angle) * outerR;
+      const midX = (anchor.x + tx) * 0.5;
+
+      // Armored outer cable casing
+      ctx.strokeStyle = "#0e1924";
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(anchor.x, anchor.y);
+      ctx.lineTo(midX, anchor.y);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+
+      // Inner metallic highlight
+      ctx.strokeStyle = "rgba(44, 72, 92, 0.55)";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      // Animated cold-cyan energy line
+      ctx.save();
+      ctx.strokeStyle = "rgba(78, 225, 184, 0.45)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([16, 44]);
+      ctx.lineDashOffset = -t * 58 + i * 24;
+      ctx.beginPath();
+      ctx.moveTo(anchor.x, anchor.y);
+      ctx.lineTo(midX, anchor.y);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Large circular containment base shadow & dark metallic ring
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, outerR + 10, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.68)";
+    ctx.lineWidth = 22;
+    ctx.stroke();
+
+    const metalGrad = ctx.createRadialGradient(
+      centerX,
+      centerY,
+      innerR,
+      centerX,
+      centerY,
+      outerR
+    );
+    metalGrad.addColorStop(0, "#0b141e");
+    metalGrad.addColorStop(0.5, "#152331");
+    metalGrad.addColorStop(1, "#0a1119");
+
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, midR, 0, Math.PI * 2);
+    ctx.strokeStyle = metalGrad;
+    ctx.lineWidth = ringThickness;
+    ctx.stroke();
+
+    // 4. Segmented metallic structure (12 bulkhead plates with rivets & seams)
+    const segments = 12;
+    const segStep = (Math.PI * 2) / segments;
+    for (let i = 0; i < segments; i++) {
+      const a0 = i * segStep + 0.035;
+      const a1 = (i + 1) * segStep - 0.035;
+      const midA = (a0 + a1) * 0.5;
+
+      // Plate bevel arc
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, midR, a0, a1);
+      ctx.strokeStyle = i % 2 === 0 ? "rgba(38, 58, 76, 0.42)" : "rgba(18, 30, 42, 0.45)";
+      ctx.lineWidth = ringThickness * 0.72;
+      ctx.stroke();
+
+      // Inner cyan cold-illumination seam
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, innerR + 3, a0 + 0.04, a1 - 0.04);
+      ctx.strokeStyle = "rgba(78, 225, 184, 0.28)";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Seam divider line
+      ctx.beginPath();
+      ctx.moveTo(centerX + Math.cos(i * segStep) * innerR, centerY + Math.sin(i * segStep) * innerR);
+      ctx.lineTo(centerX + Math.cos(i * segStep) * outerR, centerY + Math.sin(i * segStep) * outerR);
+      ctx.strokeStyle = "rgba(2, 5, 8, 0.85)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Rivets on each plate corner
+      const rivetR = midR;
+      const rAngles = [a0 + 0.05, a1 - 0.05];
+      ctx.fillStyle = "rgba(140, 175, 190, 0.35)";
+      for (let r = 0; r < rAngles.length; r++) {
+        ctx.beginPath();
+        ctx.arc(
+          centerX + Math.cos(rAngles[r]) * rivetR,
+          centerY + Math.sin(rAngles[r]) * rivetR,
+          2,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+      }
+
+      // 5. Industrial machinery: radial magnet coil blocks on every 3rd segment
+      if (i % 3 === 0) {
+        ctx.save();
+        ctx.translate(centerX + Math.cos(midA) * outerR, centerY + Math.sin(midA) * outerR);
+        ctx.rotate(midA);
+        ctx.fillStyle = "#101b26";
+        ctx.strokeStyle = "rgba(78, 225, 184, 0.22)";
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(-10, -22, 26, 44);
+        ctx.strokeRect(-10, -22, 26, 44);
+
+        // Cooling fins
+        ctx.strokeStyle = "rgba(5, 10, 14, 0.9)";
+        ctx.lineWidth = 2;
+        for (let fy = -14; fy <= 14; fy += 7) {
+          ctx.beginPath();
+          ctx.moveTo(-6, fy);
+          ctx.lineTo(12, fy);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 6. Warning lights (alternating pulsing red & amber strobes)
+      if (i % 2 === 0) {
+        const isRed = i % 4 === 0;
+        const pulse = 0.35 + 0.65 * Math.max(0, Math.sin(t * (isRed ? 2.8 : 1.7) + i * 1.1));
+        const lx = centerX + Math.cos(midA) * (outerR - 6);
+        const ly = centerY + Math.sin(midA) * (outerR - 6);
+
+        const glow = ctx.createRadialGradient(lx, ly, 0, lx, ly, 16);
+        glow.addColorStop(
+          0,
+          isRed
+            ? `rgba(224, 90, 90, ${(0.55 * pulse).toFixed(3)})`
+            : `rgba(217, 119, 69, ${(0.5 * pulse).toFixed(3)})`
+        );
+        glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 16, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = isRed
+          ? `rgba(255, 118, 118, ${(0.45 + 0.55 * pulse).toFixed(3)})`
+          : `rgba(245, 158, 92, ${(0.45 + 0.55 * pulse).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 7. Outer and inner crisp metallic rims
+    ctx.strokeStyle = "rgba(78, 120, 145, 0.35)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, outerR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(78, 225, 184, 0.32)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, innerR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 8. Corner mechanical panels (only drawn cleanly when viewport is wide enough)
+    if (width >= 760 && height >= 480) {
+      const panelW = 104;
+      const panelH = 44;
+      const panels = [
+        { x: 24, y: 122, label: "MAG-01" },
+        { x: width - panelW - 24, y: 122, label: "MAG-02" },
+        { x: 24, y: height - panelH - 58, label: "CRY-03" },
+        { x: width - panelW - 24, y: height - panelH - 58, label: "CRY-04" },
+      ];
+      for (let i = 0; i < panels.length; i++) {
+        const p = panels[i];
+        ctx.fillStyle = "rgba(9, 16, 24, 0.72)";
+        ctx.strokeStyle = "rgba(62, 96, 118, 0.36)";
+        ctx.lineWidth = 1;
+        ctx.fillRect(p.x, p.y, panelW, panelH);
+        ctx.strokeRect(p.x, p.y, panelW, panelH);
+
+        // Louver vents
+        ctx.fillStyle = "rgba(2, 5, 8, 0.8)";
+        for (let v = 0; v < 4; v++) {
+          ctx.fillRect(p.x + 10, p.y + 20 + v * 5, 42, 2);
+        }
+
+        // Indicator LED
+        const ledOn = Math.sin(t * 2.2 + i * 1.9) > 0;
+        ctx.fillStyle = ledOn ? CONFIG.PALETTE.isotope : CONFIG.PALETTE.amber;
+        ctx.beginPath();
+        ctx.arc(p.x + panelW - 14, p.y + 14, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = '10px "Consolas", "Courier New", monospace';
+        ctx.fillStyle = "rgba(140, 175, 190, 0.55)";
+        ctx.fillText(p.label, p.x + 10, p.y + 14);
+      }
+    }
+
+    ctx.restore();
+  }
+
   function render() {
     drawBackground();
     drawStarsAndDust();
+    drawCyclotronFacility();
     drawTelemetryGrid();
     drawEntities();
     drawTrailParticles();
