@@ -290,19 +290,35 @@
   function spawnShoals(level) {
     state.shoals = Array.from({ length: level.shoalCount }, (_, i) => {
       const fromLeft = i % 2 === 0;
+      const isOrbital = i % 3 === 2;
       const baseY = viewport.height * (0.18 + ((i + 0.5) / level.shoalCount) * 0.64);
       const speed =
         (CONFIG.GAMEPLAY.SHOAL_MOVEMENT.BASE_SPEED +
-          (Math.random() - 0.5) * CONFIG.GAMEPLAY.SHOAL_MOVEMENT.SPEED_VARIANCE) *
+          ((i % 3) - 1) * (CONFIG.GAMEPLAY.SHOAL_MOVEMENT.SPEED_VARIANCE * 0.45)) *
         level.shoalSpeedMult;
+      const radius = CONFIG.GAMEPLAY.SHOAL_MOVEMENT.RADIUS + (i % 2) * 4;
+      const orbitRadius = viewport.minDim * (isOrbital ? 0.34 : 0);
+      const orbitAngle = (i / level.shoalCount) * Math.PI * 2;
+      const startX = isOrbital
+        ? viewport.centerX + Math.cos(orbitAngle) * orbitRadius
+        : fromLeft
+          ? (i * 190) % Math.max(200, viewport.width * 0.42)
+          : viewport.width - ((i * 170) % Math.max(200, viewport.width * 0.42));
 
       return {
-        x: Math.random() * viewport.width,
-        y: baseY,
+        x: startX,
+        y: isOrbital ? viewport.centerY + Math.sin(orbitAngle) * orbitRadius : baseY,
         baseY,
         vx: fromLeft ? speed : -speed,
-        radius: CONFIG.GAMEPLAY.SHOAL_MOVEMENT.RADIUS + Math.random() * 6,
-        phase: Math.random() * Math.PI * 2,
+        direction: fromLeft ? 1 : -1,
+        speed,
+        pattern: isOrbital ? "ORBITAL_SWEEP" : "LINEAR_WAVE",
+        orbitRadius,
+        orbitAngle,
+        orbitSpeed: (fromLeft ? 0.42 : -0.42) * level.shoalSpeedMult,
+        radius,
+        phase: i * 1.15,
+        warningActive: false,
       };
     });
   }
@@ -769,31 +785,38 @@
       state.sextant.locked = true;
     }
 
-    // Update shoal movement & collisions
+    // Update shoal movement patterns & collisions
     for (let i = 0; i < state.shoals.length; i++) {
       const shoal = state.shoals[i];
-      shoal.x += shoal.vx * dt;
-      shoal.y =
-        shoal.baseY +
-        Math.sin(state.sectorTime * CONFIG.GAMEPLAY.SHOAL_MOVEMENT.WAVE_FREQ + shoal.phase) *
-          CONFIG.GAMEPLAY.SHOAL_MOVEMENT.WAVE_AMP;
+      if (shoal.pattern === "ORBITAL_SWEEP") {
+        shoal.orbitAngle += shoal.orbitSpeed * dt;
+        shoal.x = viewport.centerX + Math.cos(shoal.orbitAngle) * shoal.orbitRadius;
+        shoal.y = viewport.centerY + Math.sin(shoal.orbitAngle) * shoal.orbitRadius;
+        shoal.vx = -Math.sin(shoal.orbitAngle) * shoal.orbitSpeed * shoal.orbitRadius;
+      } else {
+        shoal.x += shoal.vx * dt;
+        shoal.y =
+          shoal.baseY +
+          Math.sin(state.sectorTime * CONFIG.GAMEPLAY.SHOAL_MOVEMENT.WAVE_FREQ + shoal.phase) *
+            CONFIG.GAMEPLAY.SHOAL_MOVEMENT.WAVE_AMP;
 
-      if (shoal.vx > 0 && shoal.x > viewport.width + shoal.radius * 2) {
-        shoal.x = -shoal.radius * 2;
-      } else if (shoal.vx < 0 && shoal.x < -shoal.radius * 2) {
-        shoal.x = viewport.width + shoal.radius * 2;
+        if (shoal.vx > 0 && shoal.x > viewport.width + shoal.radius * 2) {
+          shoal.x = -shoal.radius * 2;
+        } else if (shoal.vx < 0 && shoal.x < -shoal.radius * 2) {
+          shoal.x = viewport.width + shoal.radius * 2;
+        }
       }
 
-      if (state.hitInvulnTimer <= 0) {
-        const dist = Math.hypot(playerX - shoal.x, playerY - shoal.y);
-        if (dist < CONFIG.GAMEPLAY.PLAYER_RADIUS + shoal.radius) {
-          state.battery = Math.max(
-            0,
-            state.battery - CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.SHOAL_IMPACT
-          );
-          state.hitInvulnTimer = CONFIG.GAMEPLAY.HIT_INVULN_SEC;
-          spawnPing(playerX, playerY, true);
-        }
+      const distToPlayer = Math.hypot(playerX - shoal.x, playerY - shoal.y);
+      shoal.warningActive = distToPlayer < 145;
+
+      if (state.hitInvulnTimer <= 0 && distToPlayer < CONFIG.GAMEPLAY.PLAYER_RADIUS + shoal.radius) {
+        state.battery = Math.max(
+          0,
+          state.battery - CONFIG.GAMEPLAY.BATTERY_CONSUMPTION.SHOAL_IMPACT
+        );
+        state.hitInvulnTimer = CONFIG.GAMEPLAY.HIT_INVULN_SEC;
+        spawnPing(playerX, playerY, true);
       }
     }
 
@@ -978,18 +1001,44 @@
       ctx.restore();
     }
 
-    // Shoals
+    // Shoals with approaching-hazard warning indicators
     for (let i = 0; i < state.shoals.length; i++) {
       const s = state.shoals[i];
+
+      // Offscreen entry warning marker
+      if (s.x < 10 && s.vx > 0) {
+        ctx.save();
+        ctx.fillStyle = CONFIG.PALETTE.danger;
+        ctx.font = 'bold 12px "Consolas", "Courier New", monospace';
+        ctx.fillText("▸!", 10, s.y + 4);
+        ctx.restore();
+      } else if (s.x > viewport.width - 10 && s.vx < 0) {
+        ctx.save();
+        ctx.fillStyle = CONFIG.PALETTE.danger;
+        ctx.font = 'bold 12px "Consolas", "Courier New", monospace';
+        ctx.textAlign = "right";
+        ctx.fillText("!◂", viewport.width - 10, s.y + 4);
+        ctx.restore();
+      }
+
       ctx.save();
       ctx.translate(s.x, s.y);
-      ctx.fillStyle = CONFIG.PALETTE.dangerSoft;
-      ctx.strokeStyle = CONFIG.PALETTE.danger;
-      ctx.lineWidth = 1.4;
+      ctx.fillStyle = s.warningActive ? "rgba(224, 90, 90, 0.42)" : CONFIG.PALETTE.dangerSoft;
+      ctx.strokeStyle = s.warningActive ? "#ff7a7a" : CONFIG.PALETTE.danger;
+      ctx.lineWidth = s.warningActive ? 2.2 : 1.4;
       ctx.beginPath();
       ctx.arc(0, 0, s.radius, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+
+      if (s.warningActive) {
+        const pulseR = s.radius + 8 + Math.sin(state.elapsed * 12) * 4;
+        ctx.strokeStyle = "rgba(255, 110, 110, 0.5)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
       ctx.fillStyle = CONFIG.PALETTE.danger;
       ctx.beginPath();
