@@ -239,6 +239,8 @@
     dust: [],
     pings: [],
     trailParticles: [],
+    hazardTrails: [],
+    hazardTrailTimer: 0,
     shoals: [],
     beacons: [],
     statusNote: "",
@@ -298,6 +300,8 @@
     state.calibrationOffset.vy = 0;
     state.pings = [];
     state.trailParticles = [];
+    state.hazardTrails = [];
+    state.hazardTrailTimer = 0;
     state.statusNote = "";
 
     spawnShoals(level);
@@ -874,6 +878,43 @@
       }
     }
 
+    // Decaying particle-trail obstructions (active after tutorial sector or 12s)
+    if (level.id > 1 || state.sectorTime > 12) {
+      state.hazardTrailTimer += dt;
+      if (state.hazardTrailTimer >= 0.42 && state.shoals.length > 0) {
+        state.hazardTrailTimer = 0;
+        const src = state.shoals[Math.floor(Math.random() * state.shoals.length)];
+        if (state.hazardTrails.length >= 60) {
+          state.hazardTrails.shift();
+        }
+        state.hazardTrails.push({
+          x: src.x,
+          y: src.y,
+          vx: (Math.random() - 0.5) * 14,
+          vy: (Math.random() - 0.5) * 14,
+          age: 0,
+          lifetime: 2.6,
+          radius: 7 + Math.random() * 3,
+        });
+      }
+    }
+
+    for (let i = state.hazardTrails.length - 1; i >= 0; i--) {
+      const hp = state.hazardTrails[i];
+      hp.age += dt;
+      hp.x += hp.vx * dt;
+      hp.y += hp.vy * dt;
+      if (hp.age >= hp.lifetime) {
+        state.hazardTrails.splice(i, 1);
+        continue;
+      }
+      if (state.hitInvulnTimer <= 0 && Math.hypot(playerX - hp.x, playerY - hp.y) < CONFIG.GAMEPLAY.PLAYER_RADIUS + hp.radius * 0.8) {
+        state.batteryPrimary = Math.max(0, state.batteryPrimary - 8);
+        state.battery = state.batteryPrimary;
+        state.hitInvulnTimer = 0.45;
+      }
+    }
+
     // Check beacon collection
     for (let i = 0; i < state.beacons.length; i++) {
       const beacon = state.beacons[i];
@@ -1025,6 +1066,26 @@
       ctx.beginPath();
       ctx.arc(tp.x, tp.y, tp.radius * (1 - tp.age / tp.lifetime * 0.5), 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
+    }
+
+    // Decaying hazard trail obstructions
+    for (let i = 0; i < state.hazardTrails.length; i++) {
+      const hp = state.hazardTrails[i];
+      const lifeRatio = 1 - hp.age / hp.lifetime;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, lifeRatio * 0.55);
+      ctx.fillStyle = lifeRatio > 0.55 ? CONFIG.PALETTE.danger : CONFIG.PALETTE.amber;
+      ctx.beginPath();
+      ctx.arc(hp.x, hp.y, hp.radius * (0.55 + lifeRatio * 0.45), 0, Math.PI * 2);
+      ctx.fill();
+      if (lifeRatio > 0.55) {
+        ctx.strokeStyle = "rgba(255, 110, 110, 0.45)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(hp.x, hp.y, hp.radius + 3, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.restore();
     }
   }
