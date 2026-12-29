@@ -228,6 +228,12 @@
     shoals: [],
     beacons: [],
     statusNote: "",
+    sextant: {
+      angleDeg: 0,
+      targetDeg: 0,
+      accuracy: 0,
+      locked: false,
+    },
     menuSubView: "ROOT",
     menuFocusIndex: 0,
     menuTransition: 1,
@@ -681,6 +687,14 @@
       ? CONFIG.GAMEPLAY.DASH_SPEED
       : CONFIG.GAMEPLAY.PLAYER_MOVE_SPEED;
 
+    // Keyboard-based sextant rotation (Q / E)
+    if (input.keys.has("KeyQ")) {
+      state.sextantAngle -= CONFIG.GAMEPLAY.SEXTANT_ROTATION_SPEED * 3.2 * dt;
+    }
+    if (input.keys.has("KeyE")) {
+      state.sextantAngle += CONFIG.GAMEPLAY.SEXTANT_ROTATION_SPEED * 3.2 * dt;
+    }
+
     if (moving) {
       const mag = Math.hypot(ax, ay);
       state.calibrationOffset.vx = (ax / mag) * speed;
@@ -723,6 +737,37 @@
       drainRate = drain.MOVE_DRAIN;
     }
     state.battery = Math.max(0, state.battery - drainRate * level.drainMult * dt);
+
+    // Half-life sextant alignment calculation toward nearest uncollected beacon
+    let nearestBeacon = null;
+    let nearestDist = Infinity;
+    for (let i = 0; i < state.beacons.length; i++) {
+      const b = state.beacons[i];
+      if (b.collected) continue;
+      const d = Math.hypot(b.x - playerX, b.y - playerY);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestBeacon = b;
+      }
+    }
+
+    const normAngleDeg = (rad) => (((rad * 180) / Math.PI) % 360 + 360) % 360;
+    state.sextant.angleDeg = normAngleDeg(state.sextantAngle);
+    if (nearestBeacon) {
+      const targetRad = Math.atan2(nearestBeacon.y - playerY, nearestBeacon.x - playerX);
+      state.sextant.targetDeg = normAngleDeg(targetRad);
+      let diff = Math.abs(state.sextant.angleDeg - state.sextant.targetDeg);
+      if (diff > 180) diff = 360 - diff;
+      state.sextant.accuracy = Math.max(0, Math.round((1 - diff / 180) * 100));
+      state.sextant.locked = diff <= 15;
+      // Gameplay reward: aligned sextant stabilizes & recharges battery
+      if (state.sextant.locked) {
+        state.battery = Math.min(CONFIG.GAMEPLAY.BATTERY_CAPACITY, state.battery + 6.5 * dt);
+      }
+    } else {
+      state.sextant.accuracy = 100;
+      state.sextant.locked = true;
+    }
 
     // Update shoal movement & collisions
     for (let i = 0; i < state.shoals.length; i++) {
@@ -1014,14 +1059,26 @@
     ctx.stroke();
     ctx.restore();
 
-    ctx.strokeStyle = state.isDashing ? CONFIG.PALETTE.amber : CONFIG.PALETTE.isotope;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(-7, 0);
-    ctx.lineTo(7, 0);
-    ctx.moveTo(0, -7);
-    ctx.lineTo(0, 7);
-    ctx.stroke();
+    // Visual scan direction cone during active gameplay
+    if (state.mode === GAME_STATES.PLAYING || state.mode === GAME_STATES.PAUSED) {
+      ctx.save();
+      ctx.rotate(state.sextantAngle);
+      const scanLen = viewport.minDim * 0.42;
+      const spread = state.sextant.locked ? 0.24 : 0.14;
+      const scanGrad = ctx.createRadialGradient(0, 0, 12, 0, 0, scanLen);
+      scanGrad.addColorStop(
+        0,
+        state.sextant.locked ? "rgba(78, 225, 184, 0.26)" : "rgba(78, 225, 184, 0.10)"
+      );
+      scanGrad.addColorStop(1, "rgba(78, 225, 184, 0)");
+      ctx.fillStyle = scanGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, scanLen, -spread, spread);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
 
     ctx.restore();
   }
@@ -1568,6 +1625,14 @@
         `BAT ${Math.ceil(state.battery)}%  |  BCN ${state.beaconsCollected}/${level.beaconsRequired}`,
         bx,
         by + 26
+      );
+
+      // Sextant alignment telemetry readout
+      ctx.fillStyle = state.sextant.locked ? CONFIG.PALETTE.isotope : CONFIG.PALETTE.textMuted;
+      ctx.fillText(
+        `SXT ${state.sextant.angleDeg.toFixed(1).padStart(5, "0")}°  |  TGT ${state.sextant.targetDeg.toFixed(1).padStart(5, "0")}°  |  ALIGN ${state.sextant.accuracy}%${state.sextant.locked ? " [LOCK]" : ""}`,
+        bx,
+        by + 68
       );
     }
 
